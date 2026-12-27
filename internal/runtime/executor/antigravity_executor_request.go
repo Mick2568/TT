@@ -765,25 +765,13 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
 	}
 	antigravitygemini.NormalizeAntigravityRequestDoc(doc)
 
-	lowerModel := strings.ToLower(modelName)
 	useAntigravitySchema, isClaudeModel := antigravitySchemaSanitizationFlags(modelName)
 	shouldApplyClaudeValidated := false
 
 	// Continuation leg 2+ requests intentionally omit generationConfig, tools,
 	// contents, and systemInstruction; avoid re-synthesizing them.
 	if !isContinuationReq {
-		// A matched variant limits output using the same catalog as its ID and enum.
-		if selection.MaxOutputTokens > 0 {
-			helps.CapAntigravityMaxOutputTokensDoc(doc, selection.MaxOutputTokens, isClaudeModel)
-		} else if maxOut, ok := antigravityRequestedMaxOutputTokensDoc(doc); ok {
-			modelInfo := registry.LookupModelInfo(modelName, "antigravity")
-			if modelInfo == nil && lowerModel != modelName {
-				modelInfo = registry.LookupModelInfo(lowerModel, "antigravity")
-			}
-			if modelInfo != nil && modelInfo.MaxCompletionTokens > 0 && maxOut > modelInfo.MaxCompletionTokens {
-				helps.CapAntigravityMaxOutputTokensDoc(doc, modelInfo.MaxCompletionTokens, isClaudeModel)
-			}
-		}
+		limitAntigravityMaxOutputTokensDoc(doc, modelName, selection.MaxOutputTokens, isClaudeModel)
 		if antigravityRequestNeedsSchemaSanitizationDoc(doc) {
 			sanitizeAntigravityRequestSchemasForModelDoc(doc, useAntigravitySchema, isClaudeModel)
 		}
@@ -803,8 +791,6 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
 					_ = doc.Set("request.toolConfig.functionCallingConfig.mode", "VALIDATED")
 				}
 			}
-		} else if selection.MaxOutputTokens == 0 {
-			stripAntigravityMaxOutputTokensDoc(doc)
 		}
 	}
 
@@ -1195,6 +1181,40 @@ func canonicalizeAntigravityFunctionCallingConfigDoc(doc *ojson.Doc) {
 		helps.MergeAntigravityProtoObjectDoc(doc, "request.toolConfig.functionCallingConfig", snakeFCC)
 	}
 	_ = doc.Delete("request.toolConfig.function_calling_config")
+}
+
+// defaultAntigravityMaxOutputTokens caps caller limits on non-Claude models whose
+// own limit is unknown, so an oversized limit is not rejected upstream.
+const defaultAntigravityMaxOutputTokens = 65536
+
+// limitAntigravityMaxOutputTokensDoc keeps the caller's output limit within the model limit.
+// A positive catalogLimit comes from the matched variant and always applies.
+func limitAntigravityMaxOutputTokensDoc(doc *ojson.Doc, modelName string, catalogLimit int, isClaudeModel bool) {
+	if catalogLimit > 0 {
+		helps.CapAntigravityMaxOutputTokensDoc(doc, catalogLimit, isClaudeModel)
+		return
+	}
+	requested, _ := antigravityRequestedMaxOutputTokensDoc(doc)
+	if requested <= 0 {
+		if !isClaudeModel {
+			stripAntigravityMaxOutputTokensDoc(doc)
+		}
+		return
+	}
+	modelInfo := registry.LookupModelInfo(modelName, "antigravity")
+	if modelInfo == nil {
+		modelInfo = registry.LookupModelInfo(strings.ToLower(modelName), "antigravity")
+	}
+	limit := 0
+	if modelInfo != nil {
+		limit = modelInfo.MaxCompletionTokens
+	}
+	if limit <= 0 && !isClaudeModel {
+		limit = defaultAntigravityMaxOutputTokens
+	}
+	if limit > 0 && (!isClaudeModel || requested > limit) {
+		helps.CapAntigravityMaxOutputTokensDoc(doc, limit, isClaudeModel)
+	}
 }
 
 // stripAntigravityMaxOutputTokensDoc removes maxOutputTokens and its snake_case

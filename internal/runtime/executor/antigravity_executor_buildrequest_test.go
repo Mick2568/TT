@@ -589,8 +589,8 @@ func assertNonSchemaRequestPreserved(t *testing.T, body map[string]any) {
 	}
 
 	if generationConfig, ok := request["generationConfig"].(map[string]any); ok {
-		if _, ok := generationConfig["maxOutputTokens"]; ok {
-			t.Fatalf("maxOutputTokens should still be removed for non-Claude requests")
+		if got, exists := generationConfig["maxOutputTokens"]; exists && got != float64(128) {
+			t.Fatalf("maxOutputTokens = %v, want the caller limit 128", got)
 		}
 	}
 }
@@ -1642,104 +1642,63 @@ func TestAntigravityBuildRequest_ClaudeCanonicalizesToolConfigBeforeValidated(t 
 	})
 }
 
-func TestAntigravityBuildRequest_NonClaudeStripsAllMaxOutputTokenAliases(t *testing.T) {
+func TestAntigravityBuildRequest_NonClaudeHonorsCallerMaxOutputTokens(t *testing.T) {
 	t.Parallel()
 
 	executor := &AntigravityExecutor{}
 	auth := &cliproxyauth.Auth{Metadata: map[string]any{"project_id": "project-1"}}
 
 	cases := []struct {
-		name              string
-		payload           string
-		wantGenConfigGone bool
-		wantTemperature   float64
-		checkTemperature  bool
+		name      string
+		model     string
+		genConfig string
+		want      int64 // 0 means no limit is sent
 	}{
-		{
-			name:              "snake_container_snake_key_only",
-			payload:           `{"request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generation_config":{"max_output_tokens":4096}}}`,
-			wantGenConfigGone: true,
-		},
-		{
-			name:             "snake_container_snake_key_preserves_siblings",
-			payload:          `{"request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generation_config":{"max_output_tokens":4096,"temperature":0.7}}}`,
-			wantTemperature:  0.7,
-			checkTemperature: true,
-		},
-		{
-			name:              "snake_container_camel_key_only",
-			payload:           `{"request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generation_config":{"maxOutputTokens":4096}}}`,
-			wantGenConfigGone: true,
-		},
-		{
-			name:             "camel_container_snake_key",
-			payload:          `{"request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"max_output_tokens":4096,"temperature":0.3}}}`,
-			wantTemperature:  0.3,
-			checkTemperature: true,
-		},
-		{
-			name:             "camel_container_camel_key",
-			payload:          `{"request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":4096,"temperature":0.5}}}`,
-			wantTemperature:  0.5,
-			checkTemperature: true,
-		},
+		{"camel_container_camel_key", "gemini-4-hydrogen-high", `"generationConfig":{"maxOutputTokens":400,"temperature":0.7}`, 400},
+		{"camel_container_snake_key", "gemini-4-hydrogen-high", `"generationConfig":{"max_output_tokens":400,"temperature":0.7}`, 400},
+		{"snake_container_camel_key", "gemini-4-hydrogen-high", `"generation_config":{"maxOutputTokens":400,"temperature":0.7}`, 400},
+		{"snake_container_snake_key", "gemini-4-hydrogen-high", `"generation_config":{"max_output_tokens":400,"temperature":0.7}`, 400},
+		{"mixed_containers", "gemini-4-hydrogen-high", `"generationConfig":{"temperature":0.7},"generation_config":{"max_output_tokens":400}`, 400},
+		{"duplicate_keys_use_stricter_limit", "gemini-4-hydrogen-high", `"generationConfig":{"maxOutputTokens":3000,"max_output_tokens":400,"temperature":0.7}`, 400},
+		{"capped_at_model_limit", "gemini-3.1-flash-lite", `"generationConfig":{"maxOutputTokens":128000,"temperature":0.7}`, 65535},
+		{"capped_when_model_limit_unknown", "gemini-unlisted-model", `"generationConfig":{"maxOutputTokens":128000,"temperature":0.7}`, 65536},
+		{"kept_when_model_limit_unknown", "gemini-unlisted-model", `"generationConfig":{"maxOutputTokens":400,"temperature":0.7}`, 400},
+		{"absent_is_not_injected", "gemini-4-hydrogen-high", `"generationConfig":{"temperature":0.7}`, 0},
+		{"zero_is_dropped", "gemini-4-hydrogen-high", `"generationConfig":{"maxOutputTokens":0,"temperature":0.7}`, 0},
+		{"negative_is_dropped", "gemini-4-hydrogen-high", `"generation_config":{"max_output_tokens":-1,"temperature":0.7}`, 0},
+		{"non_numeric_is_dropped", "gemini-4-hydrogen-high", `"generationConfig":{"maxOutputTokens":null,"temperature":0.7}`, 0},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			doc := ojson.NewDocString(tc.payload)
-			_, finalPayload, errBuild := executor.buildRequestDoc(context.Background(), auth, "token", "gemini-4-hydrogen-high", doc, false, "", "https://example.com")
+			doc := ojson.NewDocString(`{"request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}],` + tc.genConfig + `}}`)
+			_, finalPayload, errBuild := executor.buildRequestDoc(context.Background(), auth, "token", tc.model, doc, false, "", "https://example.com")
 			if errBuild != nil {
 				t.Fatalf("buildRequestDoc() error: %v", errBuild)
 			}
+			limit := ojson.GetBytes(finalPayload, "request.generationConfig.maxOutputTokens")
+			if limit.Exists() != (tc.want > 0) || limit.Int() != tc.want {
+				t.Fatalf("maxOutputTokens = %q, want %d; body=%s", limit.Raw, tc.want, finalPayload)
+			}
 			for _, path := range []string{
-				"request.generationConfig.maxOutputTokens",
 				"request.generationConfig.max_output_tokens",
 				"request.generation_config.maxOutputTokens",
 				"request.generation_config.max_output_tokens",
 			} {
 				if ojson.GetBytes(finalPayload, path).Exists() {
-					t.Fatalf("%s was not stripped on non-Claude model: %s", path, finalPayload)
+					t.Fatalf("%s alias remains: %s", path, finalPayload)
 				}
 			}
-			if tc.wantGenConfigGone && ojson.GetBytes(finalPayload, "request.generation_config").Exists() {
-				t.Fatalf("empty request.generation_config should be pruned: %s", finalPayload)
+			camel := ojson.GetBytes(finalPayload, "request.generationConfig")
+			snake := ojson.GetBytes(finalPayload, "request.generation_config")
+			if camel.Exists() && snake.Exists() {
+				t.Fatalf("emitted duplicate generation config containers: %s", finalPayload)
 			}
-			if tc.checkTemperature {
-				tempCamel := ojson.GetBytes(finalPayload, "request.generationConfig.temperature")
-				tempSnake := ojson.GetBytes(finalPayload, "request.generation_config.temperature")
-				if (!tempCamel.Exists() || tempCamel.Float() != tc.wantTemperature) && (!tempSnake.Exists() || tempSnake.Float() != tc.wantTemperature) {
-					t.Fatalf("temperature sibling lost (want %v): %s", tc.wantTemperature, finalPayload)
-				}
+			if camel.Get("temperature").Float()+snake.Get("temperature").Float() != 0.7 {
+				t.Fatalf("temperature sibling lost: %s", finalPayload)
 			}
 		})
 	}
-
-	t.Run("mixed_generationConfig_and_generation_config_merged_without_duplication", func(t *testing.T) {
-		payload := `{"request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"thinkingConfig":{"thinkingLevel":"HIGH"}},"generation_config":{"max_output_tokens":4096,"temperature":0.7}}}`
-		doc := ojson.NewDocString(payload)
-		_, finalPayload, errBuild := executor.buildRequestDoc(context.Background(), auth, "token", "gemini-4-hydrogen-high", doc, false, "", "https://example.com")
-		if errBuild != nil {
-			t.Fatalf("buildRequestDoc() error: %v", errBuild)
-		}
-		if ojson.GetBytes(finalPayload, "request.generation_config").Exists() {
-			t.Fatalf("emitted duplicate request.generation_config alongside request.generationConfig: %s", finalPayload)
-		}
-		for _, path := range []string{
-			"request.generationConfig.maxOutputTokens",
-			"request.generationConfig.max_output_tokens",
-		} {
-			if ojson.GetBytes(finalPayload, path).Exists() {
-				t.Fatalf("%s was not stripped on non-Claude model: %s", path, finalPayload)
-			}
-		}
-		if got := ojson.GetBytes(finalPayload, "request.generationConfig.temperature").Float(); got != 0.7 {
-			t.Fatalf("temperature = %v, want 0.7; body=%s", got, finalPayload)
-		}
-		if got := ojson.GetBytes(finalPayload, "request.generationConfig.thinkingConfig.thinkingLevel").String(); got != "HIGH" {
-			t.Fatalf("thinkingLevel = %q, want HIGH; body=%s", got, finalPayload)
-		}
-	})
 }
 
 func TestAntigravityBuildRequest_SnakeCaseGenerationConfigMaxOutputTokensCapped(t *testing.T) {
@@ -1843,8 +1802,8 @@ func TestAntigravityBuildRequest_CaseInsensitiveGeminiProAndImageModels(t *testi
 			if ojson.GetBytes(finalPayload, "request.toolConfig.functionCallingConfig.mode").Exists() {
 				t.Fatalf("model %q: unexpected VALIDATED mode on Gemini model", modelName)
 			}
-			if ojson.GetBytes(finalPayload, "request.generationConfig.maxOutputTokens").Exists() {
-				t.Fatalf("model %q: maxOutputTokens should be removed for non-Claude model", modelName)
+			if got := ojson.GetBytes(finalPayload, "request.generationConfig.maxOutputTokens").Int(); got != 2048 {
+				t.Fatalf("model %q: maxOutputTokens = %d, want the caller limit 2048", modelName, got)
 			}
 			firstParams := ojson.GetBytes(finalPayload, "request.tools.0.functionDeclarations.0.parameters")
 			if got := len(firstParams.Get("properties.item.anyOf").Array()); got != 3 {
