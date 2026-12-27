@@ -257,6 +257,9 @@ func BuildConfigChangeDetails(oldCfg, newCfg *config.Config) []string {
 	if strings.TrimSpace(oldCfg.Claude.Cloak.CacheTTL) != strings.TrimSpace(newCfg.Claude.Cloak.CacheTTL) {
 		changes = append(changes, fmt.Sprintf("claude.cloak.cache-ttl: %s -> %s", displayOptionalValue(oldCfg.Claude.Cloak.CacheTTL), displayOptionalValue(newCfg.Claude.Cloak.CacheTTL)))
 	}
+	if oldCfg.Claude.Cloak.ExplicitCacheOnly != newCfg.Claude.Cloak.ExplicitCacheOnly {
+		changes = append(changes, fmt.Sprintf("claude.cloak.explicit-cache-only: %t -> %t", oldCfg.Claude.Cloak.ExplicitCacheOnly, newCfg.Claude.Cloak.ExplicitCacheOnly))
+	}
 	if oldCfg.Claude.Cloak.CallerSystemAsReminder != newCfg.Claude.Cloak.CallerSystemAsReminder {
 		changes = append(changes, fmt.Sprintf("claude.cloak.caller-system-as-reminder: %t -> %t", oldCfg.Claude.Cloak.CallerSystemAsReminder, newCfg.Claude.Cloak.CallerSystemAsReminder))
 	}
