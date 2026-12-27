@@ -25,7 +25,7 @@ type persistRetry struct {
 	timer *time.Timer
 	delay time.Duration
 	path  string
-	// fileState is the backing file as the first failed save left it.
+	// fileState is the backing file as our own failed saves left it.
 	fileState string
 }
 
@@ -52,8 +52,9 @@ func persistFileState(path string) (string, error) {
 }
 
 // trackPersistResult schedules a retry after a failed save and forgets it once
-// any later save of the same credential succeeds.
-func (m *Manager) trackPersistResult(ctx context.Context, auth *Auth, errPersist error) {
+// any later save of the same credential succeeds. fileBefore is the backing file
+// just before this save.
+func (m *Manager) trackPersistResult(ctx context.Context, auth *Auth, fileBefore string, errPersist error) {
 	if auth == nil || shouldSkipPersist(ctx) {
 		return
 	}
@@ -74,7 +75,12 @@ func (m *Manager) trackPersistResult(ctx context.Context, auth *Auth, errPersist
 	if queue.closed {
 		return
 	}
-	if queue.pending[auth.ID] != nil {
+	if entry := queue.pending[auth.ID]; entry != nil {
+		// Remote stores rewrite the local mirror even when the upload fails. Accept
+		// that as ours only if nobody else touched the file in between.
+		if entry.fileState == fileBefore {
+			entry.fileState = state
+		}
 		return
 	}
 	if queue.pending == nil {

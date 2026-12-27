@@ -15,6 +15,8 @@ type flakyPersistStore struct {
 	persistFailureStore
 	mu     sync.Mutex
 	broken bool
+	mirror string // rewritten by every failing save, like the local copy of a remote store
+	writes int
 	saved  chan string
 }
 
@@ -22,6 +24,10 @@ func (s *flakyPersistStore) Save(_ context.Context, auth *Auth) (string, error) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.broken {
+		if s.mirror != "" {
+			s.writes++
+			_ = os.WriteFile(s.mirror, make([]byte, s.writes), 0o600)
+		}
 		return "", errors.New("disk unavailable")
 	}
 	s.saved <- auth.Metadata["access_token"].(string)
@@ -146,6 +152,22 @@ func TestPersistRetryFlushIgnoresExpiredShutdownContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	m.FlushPendingPersists(ctx)
+	if got := store.savedTokens(); len(got) != 1 || got[0] != "refreshed" {
+		t.Fatalf("saved tokens = %v, want [refreshed]", got)
+	}
+}
+
+func TestPersistRetrySurvivesOwnMirrorRewrites(t *testing.T) {
+	setPersistRetryDelays(t, time.Hour, time.Hour)
+	path := filepath.Join(t.TempDir(), "auth.json")
+	m, store, _ := failedPersist(t, path)
+	store.mirror = path
+	for range 3 {
+		updateToken(t, m, "refreshed")
+		m.retryPersist(context.Background(), "retry-auth")
+	}
+	store.setBroken(false)
+	m.FlushPendingPersists(context.Background())
 	if got := store.savedTokens(); len(got) != 1 || got[0] != "refreshed" {
 		t.Fatalf("saved tokens = %v, want [refreshed]", got)
 	}
