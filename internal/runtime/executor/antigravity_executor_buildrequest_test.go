@@ -589,7 +589,7 @@ func assertNonSchemaRequestPreserved(t *testing.T, body map[string]any) {
 	}
 
 	if generationConfig, ok := request["generationConfig"].(map[string]any); ok {
-		if got, exists := generationConfig["maxOutputTokens"]; exists && got != float64(128) {
+		if got, exists := generationConfig["maxOutputTokens"]; !exists || got != float64(128) {
 			t.Fatalf("maxOutputTokens = %v, want the caller limit 128", got)
 		}
 	}
@@ -1658,7 +1658,7 @@ func TestAntigravityBuildRequest_NonClaudeHonorsCallerMaxOutputTokens(t *testing
 		{"camel_container_snake_key", "gemini-4-hydrogen-high", `"generationConfig":{"max_output_tokens":400,"temperature":0.7}`, 400},
 		{"snake_container_camel_key", "gemini-4-hydrogen-high", `"generation_config":{"maxOutputTokens":400,"temperature":0.7}`, 400},
 		{"snake_container_snake_key", "gemini-4-hydrogen-high", `"generation_config":{"max_output_tokens":400,"temperature":0.7}`, 400},
-		{"mixed_containers", "gemini-4-hydrogen-high", `"generationConfig":{"temperature":0.7},"generation_config":{"max_output_tokens":400}`, 400},
+		{"mixed_containers", "gemini-4-hydrogen-high", `"generationConfig":{"thinkingConfig":{"thinkingLevel":"HIGH"}},"generation_config":{"max_output_tokens":400,"temperature":0.7}`, 400},
 		{"duplicate_keys_use_stricter_limit", "gemini-4-hydrogen-high", `"generationConfig":{"maxOutputTokens":3000,"max_output_tokens":400,"temperature":0.7}`, 400},
 		{"capped_at_model_limit", "gemini-3.1-flash-lite", `"generationConfig":{"maxOutputTokens":128000,"temperature":0.7}`, 65535},
 		{"capped_when_model_limit_unknown", "gemini-unlisted-model", `"generationConfig":{"maxOutputTokens":128000,"temperature":0.7}`, 65536},
@@ -1696,6 +1696,9 @@ func TestAntigravityBuildRequest_NonClaudeHonorsCallerMaxOutputTokens(t *testing
 			}
 			if camel.Get("temperature").Float()+snake.Get("temperature").Float() != 0.7 {
 				t.Fatalf("temperature sibling lost: %s", finalPayload)
+			}
+			if strings.Contains(tc.genConfig, "thinkingLevel") && camel.Get("thinkingConfig.thinkingLevel").String() != "HIGH" {
+				t.Fatalf("thinkingLevel sibling lost: %s", finalPayload)
 			}
 		})
 	}
