@@ -15,9 +15,10 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-const anthropicCallbackPort = 54545
-
-var codexCallbackPort = 1455
+var (
+	anthropicCallbackPort = 54545
+	codexCallbackPort     = 1455
+)
 
 type callbackForwarder struct {
 	provider string
@@ -47,9 +48,7 @@ func isWebUIRequest(c *gin.Context) bool {
 }
 
 func startCallbackForwarder(port int, provider, targetBase string) (*callbackForwarder, error) {
-	return startCallbackForwarderWithTargetResolver(port, provider, func(*http.Request) string {
-		return targetBase
-	})
+	return startCallbackForwarderWithTargetResolver(port, provider, fixedCallbackTarget(targetBase))
 }
 
 func startCallbackForwarderWithTargetResolver(port int, provider string, resolveTarget func(*http.Request) string) (*callbackForwarder, error) {
@@ -122,6 +121,23 @@ func startCallbackForwarderWithTargetResolver(port int, provider string, resolve
 	log.Infof("callback forwarder for %s listening on %s", provider, addr)
 
 	return forwarder, nil
+}
+
+// openWebUICallbackForwarder starts the local redirect listener for a web UI login.
+// When the port cannot be opened, the login stays pending and the response asks the
+// user to submit the callback URL through the OAuth callback endpoint.
+func openWebUICallbackForwarder(port int, provider string, resolveTarget func(*http.Request) string, respPayload gin.H) *callbackForwarder {
+	forwarder, errStart := startCallbackForwarderWithTargetResolver(port, provider, resolveTarget)
+	if errStart != nil {
+		log.WithError(errStart).Warnf("failed to start %s callback forwarder; waiting for a manually submitted callback URL", provider)
+		respPayload["manual_callback"] = true
+		return nil
+	}
+	return forwarder
+}
+
+func fixedCallbackTarget(targetURL string) func(*http.Request) string {
+	return func(*http.Request) string { return targetURL }
 }
 
 func stopCallbackForwarderInstance(port int, forwarder *callbackForwarder) {

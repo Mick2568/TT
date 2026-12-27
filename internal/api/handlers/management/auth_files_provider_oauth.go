@@ -160,12 +160,7 @@ func (h *Handler) RequestAnthropicToken(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "callback server unavailable"})
 			return
 		}
-		var errStart error
-		if forwarder, errStart = startCallbackForwarder(anthropicCallbackPort, "anthropic", targetURL); errStart != nil {
-			log.WithError(errStart).Error("failed to start anthropic callback forwarder")
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to start callback server"})
-			return
-		}
+		forwarder = openWebUICallbackForwarder(anthropicCallbackPort, "anthropic", fixedCallbackTarget(targetURL), respPayload)
 	}
 
 	go func() {
@@ -318,6 +313,11 @@ func (h *Handler) RequestCodexToken(c *gin.Context) {
 		SetOAuthSessionTarget(state, sessionTarget)
 	}
 
+	respPayload := gin.H{"status": "ok", "url": authURL, "state": state}
+	if hasSessionTarget {
+		respPayload["target_auth_id"] = sessionTarget.AuthID
+	}
+
 	isWebUI := isWebUIRequest(c)
 	callbackPort := codexCallbackPort
 	var forwarder *callbackForwarder
@@ -334,14 +334,9 @@ func (h *Handler) RequestCodexToken(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "callback server unavailable"})
 			return
 		}
-		var errStart error
-		if forwarder, errStart = startCallbackForwarderWithTargetResolver(callbackPort, "codex", func(r *http.Request) string {
+		forwarder = openWebUICallbackForwarder(callbackPort, "codex", func(r *http.Request) string {
 			return h.resolveCodexCallbackForwardTarget(r, targetURL, siwcTargetURL)
-		}); errStart != nil {
-			log.WithError(errStart).Error("failed to start codex callback forwarder")
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to start callback server"})
-			return
-		}
+		}, respPayload)
 	}
 
 	go func() {
@@ -444,10 +439,6 @@ func (h *Handler) RequestCodexToken(c *gin.Context) {
 		fmt.Println("You can now use Codex services through this CLI")
 	}()
 
-	respPayload := gin.H{"status": "ok", "url": authURL, "state": state}
-	if hasSessionTarget {
-		respPayload["target_auth_id"] = sessionTarget.AuthID
-	}
 	c.JSON(200, respPayload)
 }
 
@@ -831,15 +822,7 @@ func (h *Handler) requestAntigravityToken(c *gin.Context, v8Login bool) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "callback server unavailable"})
 			return
 		}
-		var errStart error
-		if forwarder, errStart = startCallbackForwarder(antigravity.CallbackPort, "antigravity", targetURL); errStart != nil {
-			if v8Login {
-				CancelOAuthSession(state)
-			}
-			log.WithError(errStart).Error("failed to start antigravity callback forwarder")
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to start callback server"})
-			return
-		}
+		forwarder = openWebUICallbackForwarder(antigravity.CallbackPort, "antigravity", fixedCallbackTarget(targetURL), respPayload)
 	}
 
 	go func() {
@@ -2394,13 +2377,7 @@ func (h *Handler) RequestGoogleUltraToken(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "callback server unavailable"})
 			return
 		}
-		var errStart error
-		if forwarder, errStart = startCallbackForwarder(googleultra.CallbackPort, "google-ultra", targetURL); errStart != nil {
-			CancelOAuthSession(state)
-			log.WithError(errStart).Error("failed to start google-ultra callback forwarder")
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to start callback server"})
-			return
-		}
+		forwarder = openWebUICallbackForwarder(googleultra.CallbackPort, "google-ultra", fixedCallbackTarget(targetURL), respPayload)
 	}
 
 	go func() {

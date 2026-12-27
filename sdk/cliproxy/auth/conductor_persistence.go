@@ -228,6 +228,7 @@ func (m *Manager) persistLocked(ctx context.Context, auth *Auth) error {
 	saved := auth.Clone()
 	m.mu.Unlock()
 	err := m.persist(ctx, saved)
+	m.trackPersistResult(ctx, saved, err)
 	m.mu.Lock()
 	mergeAuthSaveDelta(auth, before, saved, true)
 	return err
