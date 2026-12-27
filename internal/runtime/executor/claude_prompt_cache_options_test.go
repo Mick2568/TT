@@ -1069,3 +1069,42 @@ func TestClaudeExecutor_ExplicitCacheOnlySetting(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeExecutor_ExplicitCacheOnlySetting_CountTokens(t *testing.T) {
+	const markedSystem = `[{"type":"text","text":"cached rules","cache_control":{"type":"ephemeral"}}]`
+	for _, tc := range []struct {
+		name   string
+		system string
+		want   int
+	}{
+		{"enabled_adds_nothing", `"rules"`, 0},
+		{"enabled_keeps_caller_marker", markedSystem, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var seenBody []byte
+			transport := roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				seenBody, _ = io.ReadAll(req.Body)
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"input_tokens":34}`)),
+					Request:    req,
+				}, nil
+			})
+			ctx := context.WithValue(context.Background(), "cliproxy.roundtripper", http.RoundTripper(transport))
+			cfg := &config.Config{}
+			cfg.Claude.Cloak.ExplicitCacheOnly = true
+			auth := &cliproxyauth.Auth{Attributes: map[string]string{"api_key": "sk-ant-oat-count-explicit"}}
+			payload := []byte(`{"model":"claude-opus-5","system":` + tc.system + `,"messages":[{"role":"user","content":"hello"}]}`)
+			_, err := NewClaudeExecutor(cfg).countTokensUpstream(ctx, auth,
+				cliproxyexecutor.Request{Model: "claude-opus-5", Payload: payload},
+				cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatClaude})
+			if err != nil {
+				t.Fatalf("countTokensUpstream() error = %v", err)
+			}
+			if got := countCacheControls(seenBody); got != tc.want {
+				t.Fatalf("cache_control blocks = %d, want %d; body=%s", got, tc.want, seenBody)
+			}
+		})
+	}
+}

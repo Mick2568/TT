@@ -165,7 +165,8 @@ type ClaudeCloakDefaults struct {
 	// Mirrors native CLAUDE_CODE_PROMPT_CACHE_TTL.
 	CacheTTL string `yaml:"cache-ttl,omitempty" json:"cache-ttl,omitempty"`
 	// ExplicitCacheOnly keeps only the caller's own cache_control markers, so callers are
-	// not charged for cache writes they did not ask for. Confirmed native Claude Code is unaffected.
+	// not charged for cache writes they did not ask for. It applies to every request on the Claude
+	// executor, cloaked or not, except confirmed native Claude Code. There is no per-credential override.
 	ExplicitCacheOnly bool `yaml:"explicit-cache-only,omitempty" json:"explicit-cache-only,omitempty"`
 	// CallerSystemAsReminder places cloaked caller system prompts inside the first user message
 	// as <system-reminder> blocks instead of a mid-conversation role=system turn.
