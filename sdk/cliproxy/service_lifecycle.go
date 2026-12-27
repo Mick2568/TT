@@ -391,8 +391,6 @@ func (s *Service) Shutdown(ctx context.Context) error {
 			}
 		}
 
-		// no legacy clients to persist
-
 		if s.server != nil {
 			if errStop := s.server.Stop(ctx); errStop != nil {
 				log.Errorf("error stopping API server: %v", errStop)
@@ -401,6 +399,8 @@ func (s *Service) Shutdown(ctx context.Context) error {
 				}
 			}
 		}
+
+		s.coreManager.FlushPendingPersists(ctx)
 
 		usageDrained := s.stopAndDrainUsage(ctx)
 
