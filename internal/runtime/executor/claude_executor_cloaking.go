@@ -5243,6 +5243,14 @@ func isExplicitPromptCacheModeDoc(doc *ojson.Doc, candidates ...[]byte) bool {
 	return isExplicitPromptCacheMode(candidates...)
 }
 
+// explicitCacheMode reports whether only the caller's own cache_control markers may be sent.
+func (e *ClaudeExecutor) explicitCacheMode(doc *ojson.Doc, confirmedClaudeCode bool, candidates ...[]byte) bool {
+	if e.cfg != nil && e.cfg.Claude.Cloak.ExplicitCacheOnly && !confirmedClaudeCode {
+		return true
+	}
+	return isExplicitPromptCacheModeDoc(doc, candidates...)
+}
+
 type explicitPromptCacheModeContextKey struct{}
 
 func withExplicitPromptCacheMode(ctx context.Context, explicit bool) context.Context {
