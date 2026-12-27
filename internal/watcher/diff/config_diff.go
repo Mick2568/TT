@@ -245,21 +245,7 @@ func BuildConfigChangeDetails(oldCfg, newCfg *config.Config) []string {
 	if oldCfg.Claude.UpstreamRequestCompression != newCfg.Claude.UpstreamRequestCompression {
 		changes = append(changes, fmt.Sprintf("claude.upstream-request-compression: %t -> %t", oldCfg.Claude.UpstreamRequestCompression, newCfg.Claude.UpstreamRequestCompression))
 	}
-	if strings.TrimSpace(oldCfg.Claude.Cloak.Entrypoint) != strings.TrimSpace(newCfg.Claude.Cloak.Entrypoint) {
-		changes = append(changes, fmt.Sprintf("claude.cloak.entrypoint: %s -> %s", displayOptionalValue(oldCfg.Claude.Cloak.Entrypoint), displayOptionalValue(newCfg.Claude.Cloak.Entrypoint)))
-	}
-	if oldCfg.Claude.Cloak.SystemPromptPrefix != newCfg.Claude.Cloak.SystemPromptPrefix {
-		changes = append(changes, fmt.Sprintf("claude.cloak.system-prompt-prefix: %d bytes -> %d bytes", len(oldCfg.Claude.Cloak.SystemPromptPrefix), len(newCfg.Claude.Cloak.SystemPromptPrefix)))
-	}
-	if strings.TrimSpace(oldCfg.Claude.Cloak.SystemPromptPrefixFile) != strings.TrimSpace(newCfg.Claude.Cloak.SystemPromptPrefixFile) {
-		changes = append(changes, fmt.Sprintf("claude.cloak.system-prompt-prefix-file: %s -> %s", displayOptionalValue(oldCfg.Claude.Cloak.SystemPromptPrefixFile), displayOptionalValue(newCfg.Claude.Cloak.SystemPromptPrefixFile)))
-	}
-	if strings.TrimSpace(oldCfg.Claude.Cloak.CacheTTL) != strings.TrimSpace(newCfg.Claude.Cloak.CacheTTL) {
-		changes = append(changes, fmt.Sprintf("claude.cloak.cache-ttl: %s -> %s", displayOptionalValue(oldCfg.Claude.Cloak.CacheTTL), displayOptionalValue(newCfg.Claude.Cloak.CacheTTL)))
-	}
-	if oldCfg.Claude.Cloak.CallerSystemAsReminder != newCfg.Claude.Cloak.CallerSystemAsReminder {
-		changes = append(changes, fmt.Sprintf("claude.cloak.caller-system-as-reminder: %t -> %t", oldCfg.Claude.Cloak.CallerSystemAsReminder, newCfg.Claude.Cloak.CallerSystemAsReminder))
-	}
+	changes = appendClaudeCloakDefaultChanges(changes, oldCfg.Claude.Cloak, newCfg.Claude.Cloak)
 	if oldCfg.XAI.InjectXSearch != newCfg.XAI.InjectXSearch {
 		changes = append(changes, fmt.Sprintf("xai.inject-x-search: %t -> %t", oldCfg.XAI.InjectXSearch, newCfg.XAI.InjectXSearch))
 	}
@@ -942,6 +928,28 @@ func globalProxyChanges(oldCfg, newCfg *config.Config) []string {
 	}
 	if oldCfg.RequireProxy != newCfg.RequireProxy {
 		changes = append(changes, fmt.Sprintf("require-proxy: %t -> %t (restart required)", oldCfg.RequireProxy, newCfg.RequireProxy))
+	}
+	return changes
+}
+
+func appendClaudeCloakDefaultChanges(changes []string, oldCloak, newCloak config.ClaudeCloakDefaults) []string {
+	if strings.TrimSpace(oldCloak.Entrypoint) != strings.TrimSpace(newCloak.Entrypoint) {
+		changes = append(changes, fmt.Sprintf("claude.cloak.entrypoint: %s -> %s", displayOptionalValue(oldCloak.Entrypoint), displayOptionalValue(newCloak.Entrypoint)))
+	}
+	if oldCloak.SystemPromptPrefix != newCloak.SystemPromptPrefix {
+		changes = append(changes, fmt.Sprintf("claude.cloak.system-prompt-prefix: %d bytes -> %d bytes", len(oldCloak.SystemPromptPrefix), len(newCloak.SystemPromptPrefix)))
+	}
+	if strings.TrimSpace(oldCloak.SystemPromptPrefixFile) != strings.TrimSpace(newCloak.SystemPromptPrefixFile) {
+		changes = append(changes, fmt.Sprintf("claude.cloak.system-prompt-prefix-file: %s -> %s", displayOptionalValue(oldCloak.SystemPromptPrefixFile), displayOptionalValue(newCloak.SystemPromptPrefixFile)))
+	}
+	if strings.TrimSpace(oldCloak.CacheTTL) != strings.TrimSpace(newCloak.CacheTTL) {
+		changes = append(changes, fmt.Sprintf("claude.cloak.cache-ttl: %s -> %s", displayOptionalValue(oldCloak.CacheTTL), displayOptionalValue(newCloak.CacheTTL)))
+	}
+	if oldCloak.ExplicitCacheOnly != newCloak.ExplicitCacheOnly {
+		changes = append(changes, fmt.Sprintf("claude.cloak.explicit-cache-only: %t -> %t", oldCloak.ExplicitCacheOnly, newCloak.ExplicitCacheOnly))
+	}
+	if oldCloak.CallerSystemAsReminder != newCloak.CallerSystemAsReminder {
+		changes = append(changes, fmt.Sprintf("claude.cloak.caller-system-as-reminder: %t -> %t", oldCloak.CallerSystemAsReminder, newCloak.CallerSystemAsReminder))
 	}
 	return changes
 }

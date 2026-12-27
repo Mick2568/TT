@@ -210,7 +210,7 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 	// Messages path. Kimi opt-in uses the same contract.
 	policy, settings := resolveClaudeWirePolicy(e.cfg, auth, apiKey, confirmedClaudeCode)
 	cloaked := policy.Cloak
-	explicitCacheMode := isExplicitPromptCacheModeDoc(doc, originalPayload, req.Payload)
+	explicitCacheMode := e.explicitCacheMode(doc, confirmedClaudeCode, originalPayload, req.Payload)
 	if cloaked {
 		if !settings.strictMode {
 			if errSystem := validateClaudeCallerSystemBlocks(doc.Get("system")); errSystem != nil {
