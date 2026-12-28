@@ -2854,6 +2854,9 @@ func applyCredentialResult(ctx context.Context, auth *Auth, result Result, model
 		effect.stale = true
 		return effect
 	}
+	if result.Success {
+		auth.reissuedAccessToken = ""
+	}
 	wasDisabled := auth.Disabled
 	wasTerminalUnauthorized := hasUnauthorizedAuthFailure(auth)
 	var modelExecution, observed, reset time.Time

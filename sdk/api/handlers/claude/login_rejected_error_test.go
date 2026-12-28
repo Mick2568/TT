@@ -30,11 +30,23 @@ type loginExecutor struct {
 	inference error
 	refresh   func(*coreauth.Auth) (*coreauth.Auth, error)
 	refreshes int
+	// inSession renews inside the executor after a 401, as Antigravity does.
+	inSession bool
 }
 
+type refreshAttemptedError struct{ error }
+
+func (refreshAttemptedError) IsUnauthorizedRefreshAttempted() bool { return true }
+func (refreshAttemptedError) StatusCode() int                      { return http.StatusUnauthorized }
+
 func (e *loginExecutor) Identifier() string { return e.provider }
-func (e *loginExecutor) Execute(context.Context, *coreauth.Auth, coreexecutor.Request, coreexecutor.Options) (coreexecutor.Response, error) {
+func (e *loginExecutor) Execute(ctx context.Context, auth *coreauth.Auth, _ coreexecutor.Request, _ coreexecutor.Options) (coreexecutor.Response, error) {
 	e.calls++
+	if answer, ok := e.inference.(*coreauth.Error); ok && e.inSession && answer.HTTPStatus == http.StatusUnauthorized {
+		token, _ := auth.Metadata["access_token"].(string)
+		_, _ = coreauth.RefreshExecutionAuth(coreauth.WithRejectedAccessToken(ctx, token), auth, e.Refresh)
+		return coreexecutor.Response{}, refreshAttemptedError{answer}
+	}
 	return coreexecutor.Response{}, e.inferenceError()
 }
 func (e *loginExecutor) ExecuteStream(context.Context, *coreauth.Auth, coreexecutor.Request, coreexecutor.Options) (*coreexecutor.StreamResult, error) {
@@ -278,7 +290,7 @@ func TestLoginStateAfterInferenceFailure(t *testing.T) {
 			t.Run(provider+"/"+name, func(t *testing.T) {
 				replies := make(map[string]loginReply)
 				for label, selector := range map[string]coreauth.Selector{"scheduler": &coreauth.RoundRobinSelector{}, "legacy": coreauth.NewSessionAffinitySelector(&coreauth.RoundRobinSelector{})} {
-					executor := &loginExecutor{provider: provider, inference: test.inference, refresh: test.refresh}
+					executor := &loginExecutor{provider: provider, inference: test.inference, refresh: test.refresh, inSession: provider == "antigravity"}
 					askWithSelector(t, replies, label, selector, executor, liveLogin("live-"+provider, provider))
 					if test.inference == error(unauthorized) && executor.refreshes != 1 {
 						t.Errorf("%s refreshes = %d, want 1", label, executor.refreshes)
@@ -291,6 +303,45 @@ func TestLoginStateAfterInferenceFailure(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+type scriptedExecutor struct {
+	loginExecutor
+	answers []error
+}
+
+func (e *scriptedExecutor) Execute(context.Context, *coreauth.Auth, coreexecutor.Request, coreexecutor.Options) (coreexecutor.Response, error) {
+	answer := e.answers[0]
+	e.answers = e.answers[1:]
+	return coreexecutor.Response{Payload: []byte(`{}`)}, answer
+}
+
+// A renewed token that has worked is an ordinary token again: a later 401 with
+// a canceled refresh proves nothing.
+func TestRenewedLoginThatWorkedIsNotRejectedByOneMore401(t *testing.T) {
+	unauthorized := &coreauth.Error{HTTPStatus: http.StatusUnauthorized, Message: "fake e401"}
+	executor := &scriptedExecutor{loginExecutor: loginExecutor{provider: "claude", refresh: refreshSucceeds}, answers: []error{unauthorized, nil, unauthorized}}
+	manager := coreauth.NewManager(nil, &coreauth.RoundRobinSelector{}, nil)
+	t.Cleanup(manager.StopAutoRefresh)
+	manager.RegisterExecutor(executor)
+	auth := liveLogin("worked-once", "claude")
+	if _, err := manager.Register(context.Background(), auth); err != nil {
+		t.Fatal(err)
+	}
+	registry.GetGlobalRegistry().RegisterClient(auth.ID, "claude", []*registry.ModelInfo{{ID: "worked-once"}})
+	t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(auth.ID) })
+	ask := func() error {
+		_, err := manager.Execute(context.Background(), []string{"claude"}, coreexecutor.Request{Model: "worked-once"}, coreexecutor.Options{})
+		return err
+	}
+	if err := ask(); err != nil {
+		t.Fatalf("renewed login = %v", err)
+	}
+	executor.refresh = refreshReturns(context.Canceled)
+	_ = ask()
+	if err := ask(); err == nil || coreauth.IsTerminalAuthError(err) {
+		t.Errorf("pool error = %v, want an ordinary unavailable error", err)
 	}
 }
 

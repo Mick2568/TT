@@ -186,8 +186,9 @@ type Auth struct {
 	forceCooldownUntil      time.Time `json:"-"`
 	quotaForceCooldownUntil time.Time `json:"-"`
 	credQuotaForceUntil     time.Time `json:"-"`
-	// reissuedAccessToken is the token obtained because the previous one got a 401.
-	// A 401 for this token too means renewing does not help.
+	// reissuedAccessToken is the token obtained because the previous one got a
+	// 401, until a request succeeds with it. A 401 for this token too means
+	// renewing does not help.
 	reissuedAccessToken          string    `json:"-"`
 	credentialRetryAfter         time.Time `json:"-"`
 	authCredentialRebindUntil    time.Time `json:"-"`

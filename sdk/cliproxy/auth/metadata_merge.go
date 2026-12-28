@@ -115,6 +115,9 @@ func MergeRefreshedAuth(base, current, updated *Auth) *Auth {
 
 	// 1. Refresh Lifecycle Timestamps
 	applyPreservedRejectedTokens(current, merged, true)
+	if authAccessToken(merged) == authAccessToken(updated) {
+		merged.reissuedAccessToken = updated.reissuedAccessToken
+	}
 	if !updated.LastRefreshedAt.IsZero() {
 		merged.LastRefreshedAt = updated.LastRefreshedAt
 	}

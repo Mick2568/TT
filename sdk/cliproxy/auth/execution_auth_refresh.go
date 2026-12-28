@@ -335,6 +335,9 @@ func (m *Manager) withExecutionAuthRefresh(ctx context.Context, opts executionAu
 			}
 		}
 		applyPreservedRejectedTokens(base, updated, true)
+		if rejected := rejectedAccessTokenFromContext(callCtx); rejected != "" && rejected != authAccessToken(updated) {
+			updated.reissuedAccessToken = authAccessToken(updated)
+		}
 		canServeWithAccessToken := !updated.RequiresSignIn || updated.HasValidAccessToken(now)
 		if canServeWithAccessToken && (updated.RejectedAccessToken == "" || authAccessToken(updated) != updated.RejectedAccessToken) {
 			updated.RefreshFailures = 0
