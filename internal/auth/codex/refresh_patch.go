@@ -29,15 +29,11 @@ type CredentialRefreshPatch struct {
 	baselineOuterRefresh    string
 	baselineSIWCRefresh     string
 	upstreamRefreshed       bool
-	fromDisk                bool
 	outerErr                error
 	siwcErr                 error
 	// Auth clones share the result, but may persist it independently.
 	persisted atomic.Bool
 }
-
-// FromDisk reports whether the refresh started from an existing login file.
-func (p *CredentialRefreshPatch) FromDisk() bool { return p != nil && p.fromDisk }
 
 // NewCredentialRefreshPatch records only credential partitions actually refreshed.
 func NewCredentialRefreshPatch(before, after map[string]any, outer, siwc bool) *CredentialRefreshPatch {
@@ -51,7 +47,6 @@ func NewCredentialRefreshPatch(before, after map[string]any, outer, siwc bool) *
 func NewCredentialRefreshPatchWithDiskBaseline(before, diskBefore, after map[string]any, outer, siwc bool) *CredentialRefreshPatch {
 	patch := &CredentialRefreshPatch{
 		upstreamRefreshed:    outer || siwc,
-		fromDisk:             diskBefore != nil,
 		baselineOuterRefresh: lookupRefreshTokenField(diskBefore, before, false),
 		baselineSIWCRefresh:  lookupRefreshTokenField(diskBefore, before, true),
 	}

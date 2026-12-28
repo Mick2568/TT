@@ -243,7 +243,7 @@ func (h *Handler) deleteAllAuthFiles(ctx context.Context) (int, error) {
 			} else {
 				h.removeAuth(ctx, full)
 			}
-			return nil
+			return h.removeRewrittenAuthFile(full)
 		}()
 		if errDelete != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", name, errDelete))
@@ -580,6 +580,9 @@ func (h *Handler) deleteAuthFileByName(ctx context.Context, name string) (string
 	} else {
 		h.removeAuthsForPath(ctx, targetPath, targetID)
 	}
+	if errRemove := h.removeRewrittenAuthFile(targetPath); errRemove != nil {
+		return filepath.Base(name), http.StatusInternalServerError, errRemove
+	}
 	return filepath.Base(name), http.StatusOK, nil
 }
 
@@ -602,6 +605,16 @@ func (h *Handler) removeAuthFile(path string) error {
 		}
 		return os.Remove(path)
 	})
+}
+
+// removeRewrittenAuthFile runs once the account has left the manager, which waits
+// for saves in progress. A refresh or a request that finished while the file was
+// being deleted may have written it again.
+func (h *Handler) removeRewrittenAuthFile(path string) error {
+	if errRemove := h.removeAuthFile(path); errRemove != nil && !errors.Is(errRemove, os.ErrNotExist) {
+		return fmt.Errorf("failed to remove file written during deletion: %w", errRemove)
+	}
+	return nil
 }
 
 func (h *Handler) revokeCodexRefreshReceipts(path string) error {
