@@ -1439,6 +1439,7 @@ type statusErr struct {
 	alternateTokenUnauthorized   bool
 	unclassifiedUnauthorized     bool
 	terminalUnauthorized         bool
+	invalidGrant                 bool
 	streamTruncated              bool
 	transientRateLimit           bool
 	transientTransport           bool
@@ -1520,6 +1521,9 @@ func (e statusErr) ErrorCode() string {
 	}
 	if e.transientTransport {
 		return cliproxyauth.ErrorCodeTransientTransport
+	}
+	if e.invalidGrant {
+		return "invalid_grant"
 	}
 	return ""
 }
