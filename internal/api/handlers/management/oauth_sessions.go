@@ -71,6 +71,7 @@ type oauthSession struct {
 	VerifyError     string
 	Committing      bool
 	SIWCCommitting  bool
+	CallbackClaimed bool
 	Completed       bool
 	CreatedAt       time.Time
 	ExpiresAt       time.Time
@@ -438,6 +439,59 @@ func (s *oauthSessionStore) claimCommit(state, provider string) bool {
 	return true
 }
 
+// claimCallback atomically marks the first callback for a pending session.
+// It returns accepted=true when the caller may write the callback file and
+// pending=false when the session is no longer waiting. Plugin sessions keep
+// their legacy behavior and are always accepted without claiming.
+func (s *oauthSessionStore) claimCallback(state, provider string) (accepted, pending bool) {
+	state = strings.TrimSpace(state)
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	if state == "" {
+		return false, false
+	}
+	now := time.Now()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.purgeExpiredLocked(now)
+	session, ok := s.sessions[state]
+	if !ok || session.Completed || session.Status != "" {
+		return false, false
+	}
+	if provider != "" && !strings.EqualFold(session.Provider, provider) {
+		return false, false
+	}
+	if session.Source == oauthSessionSourcePlugin {
+		return true, true
+	}
+	if session.CallbackClaimed {
+		return false, true
+	}
+	session.CallbackClaimed = true
+	s.sessions[state] = session
+	return true, true
+}
+
+// releaseCallback clears a callback claim so a later callback can retry after
+// the callback file could not be written.
+func (s *oauthSessionStore) releaseCallback(state string) {
+	state = strings.TrimSpace(state)
+	if state == "" {
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	session, ok := s.sessions[state]
+	if !ok || !session.CallbackClaimed {
+		return
+	}
+	session.CallbackClaimed = false
+	s.sessions[state] = session
+}
+
 // Cancel removes a pending OAuth session so background waiters exit without saving credentials.
 // Returns true when a pending session was cancelled.
 func (s *oauthSessionStore) Cancel(state string) bool {
@@ -755,8 +809,17 @@ func WriteOAuthCallbackFileForPendingSession(authDir, provider, state, code, err
 	if session, ok := oauthSessions.Get(state); ok && session.SIWC != nil {
 		return "", ErrSIWCCallbackRequiresV8
 	}
-	if !IsOAuthSessionPending(state, canonicalProvider) {
+	accepted, pending := oauthSessions.claimCallback(state, canonicalProvider)
+	if !pending {
 		return "", errOAuthSessionNotPending
 	}
-	return writeOAuthCallbackFile(authDir, canonicalProvider, state, code, errorMessage)
+	if !accepted {
+		return "", nil
+	}
+	path, errWrite := writeOAuthCallbackFile(authDir, canonicalProvider, state, code, errorMessage)
+	if errWrite != nil {
+		oauthSessions.releaseCallback(state)
+		return "", errWrite
+	}
+	return path, nil
 }
