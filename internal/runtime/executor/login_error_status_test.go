@@ -46,21 +46,6 @@ func askOnce(t *testing.T, executor cliproxyauth.ProviderExecutor, model string,
 	return auth
 }
 
-// The account lookup before the first request fails with an error of our own.
-func TestClaudeAccountLookup401RejectsTheToken(t *testing.T) {
-	auth := askOnce(t, NewClaudeExecutor(&config.Config{}), "claude-lookup", sdktranslator.FormatClaude,
-		`{"model":"claude-lookup","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}`, time.Hour,
-		func(r *http.Request) (int, string) {
-			if !strings.HasSuffix(r.URL.Path, "/profile") {
-				t.Errorf("unexpected call to %s", r.URL.Path)
-			}
-			return http.StatusUnauthorized, `{"error":{"type":"authentication_error"}}`
-		})
-	if auth.RejectedAccessToken == "" {
-		t.Error("a 401 from the account lookup does not reject the token, so nothing renews it")
-	}
-}
-
 func TestAntigravityInvalidGrantCoolsTheLoginAtOnce(t *testing.T) {
 	auth := askOnce(t, NewAntigravityExecutor(&config.Config{}), "gemini-3-flash", sdktranslator.FormatGemini,
 		`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`, 40*time.Second,

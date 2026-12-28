@@ -5514,7 +5514,7 @@ func isGrantRejectionStatus(status int) bool {
 
 // providerAnswerPrefix is the text our refresh errors, or a relay, put before the
 // provider's answer. It is anchored, so quoting it inside a message has no effect.
-var providerAnswerPrefix = regexp.MustCompile(`(?i)^(?:[a-z :0-9]*(?:refresh|token request) failed with status \d+: |meta auth: mint key failed \(HTTP \d+\): |[a-z :0-9]*oauth token request failed \(\d+[^)]*\): |bad response status code \d+, message: )$`)
+var providerAnswerPrefix = regexp.MustCompile(`(?i)^(?:[a-z :0-9]*(?:refresh|token request) failed with status \d+: |[a-z :0-9]*meta auth: mint key failed \(HTTP \d+\): |[a-z :0-9]*oauth token request failed \(\d+[^)]*\): |bad response status code \d+, message: )$`)
 
 // isInvalidGrantBody reports whether an error answer, alone or behind a
 // known prefix, names invalid_grant in its error field.
