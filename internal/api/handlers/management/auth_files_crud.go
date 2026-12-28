@@ -150,53 +150,10 @@ func (h *Handler) DeleteAuthFile(c *gin.Context) {
 	}
 	ctx := c.Request.Context()
 	if all := c.Query("all"); all == "true" || all == "1" || all == "*" {
-		authDir := h.currentHandlerAuthDir()
-		entries, err := os.ReadDir(authDir)
-		if err != nil {
-			c.JSON(500, gin.H{"error": fmt.Sprintf("failed to read auth dir: %v", err)})
+		deleted, errDelete := h.deleteAllAuthFiles(ctx)
+		if errDelete != nil {
+			c.JSON(500, gin.H{"error": errDelete.Error(), "deleted": deleted})
 			return
-		}
-		v8Mode := isV8AuthFileMutation(ctx)
-		deleted := 0
-		for _, e := range entries {
-			if e.IsDir() {
-				continue
-			}
-			name := e.Name()
-			if !strings.HasSuffix(strings.ToLower(name), ".json") {
-				continue
-			}
-			full := filepath.Join(authDir, name)
-			if !filepath.IsAbs(full) {
-				if abs, errAbs := filepath.Abs(full); errAbs == nil {
-					full = abs
-				}
-			}
-			errDelete := func() error {
-				resolvedFull := ""
-				if v8Mode {
-					resolvedFull = canonicalV8AuthFilePath(full)
-				}
-				release := h.beginSIWCFileMutation(ctx, full)
-				defer release()
-				if errRemove := os.Remove(full); errRemove != nil {
-					return nil
-				}
-				if errDel := h.deleteTokenRecord(ctx, full); errDel != nil {
-					return errDel
-				}
-				deleted++
-				if v8Mode {
-					h.reconcileRemovedV8SourceAuths(ctx, full, resolvedFull, "")
-				} else {
-					h.removeAuth(ctx, full)
-				}
-				return nil
-			}()
-			if errDelete != nil {
-				c.JSON(500, gin.H{"error": errDelete.Error()})
-				return
-			}
 		}
 		c.JSON(200, gin.H{"status": "ok", "deleted": deleted})
 		return
@@ -240,6 +197,59 @@ func (h *Handler) DeleteAuthFile(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "ok", "deleted": len(deletedFiles), "files": deletedFiles})
+}
+
+func (h *Handler) deleteAllAuthFiles(ctx context.Context) (int, error) {
+	authDir := h.currentHandlerAuthDir()
+	entries, errRead := os.ReadDir(authDir)
+	if errRead != nil {
+		return 0, fmt.Errorf("failed to read auth dir: %w", errRead)
+	}
+	v8Mode := isV8AuthFileMutation(ctx)
+	deleted := 0
+	var failures []error
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if !strings.HasSuffix(strings.ToLower(name), ".json") {
+			continue
+		}
+		full := filepath.Join(authDir, name)
+		if !filepath.IsAbs(full) {
+			if abs, errAbs := filepath.Abs(full); errAbs == nil {
+				full = abs
+			}
+		}
+		errDelete := func() error {
+			resolvedFull := ""
+			if v8Mode {
+				resolvedFull = canonicalV8AuthFilePath(full)
+			}
+			release := h.beginSIWCFileMutation(ctx, full)
+			defer release()
+			if errRemove := h.removeAuthFile(full); errors.Is(errRemove, os.ErrNotExist) {
+				return nil
+			} else if errRemove != nil {
+				return errRemove
+			}
+			if errDel := h.deleteTokenRecord(ctx, full); errDel != nil {
+				return errDel
+			}
+			deleted++
+			if v8Mode {
+				h.reconcileRemovedV8SourceAuths(ctx, full, resolvedFull, "")
+			} else {
+				h.removeAuth(ctx, full)
+			}
+			return h.removeRewrittenAuthFile(full)
+		}()
+		if errDelete != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", name, errDelete))
+		}
+	}
+	return deleted, errors.Join(failures...)
 }
 
 func (h *Handler) multipartAuthFileHeaders(c *gin.Context) ([]*multipart.FileHeader, error) {
@@ -556,8 +566,8 @@ func (h *Handler) deleteAuthFileByName(ctx context.Context, name string) (string
 	}
 	release := h.beginSIWCFileMutation(ctx, targetPath)
 	defer release()
-	if errRemove := os.Remove(targetPath); errRemove != nil {
-		if os.IsNotExist(errRemove) {
+	if errRemove := h.removeAuthFile(targetPath); errRemove != nil {
+		if errors.Is(errRemove, os.ErrNotExist) {
 			return filepath.Base(name), http.StatusNotFound, errAuthFileNotFound
 		}
 		return filepath.Base(name), http.StatusInternalServerError, fmt.Errorf("failed to remove file: %w", errRemove)
@@ -570,7 +580,59 @@ func (h *Handler) deleteAuthFileByName(ctx context.Context, name string) (string
 	} else {
 		h.removeAuthsForPath(ctx, targetPath, targetID)
 	}
+	if errRemove := h.removeRewrittenAuthFile(targetPath); errRemove != nil {
+		return filepath.Base(name), http.StatusInternalServerError, errRemove
+	}
 	return filepath.Base(name), http.StatusOK, nil
+}
+
+// removeAuthFile deletes a login file. A Codex file is deleted under its
+// credential lock, after the copies its refreshes left behind are revoked: a
+// running refresh finishes first and its result is revoked too, and one still
+// waiting for the lock finds no file to refresh. If the removal fails after the
+// revocation, the account needs a new login, but no copy stays usable.
+func (h *Handler) removeAuthFile(path string) error {
+	data, errRead := os.ReadFile(path)
+	if errRead != nil {
+		return errRead
+	}
+	if !codex.IsLoginFile(data) {
+		return os.Remove(path)
+	}
+	return codex.WithFileLock(path, func() error {
+		if errRevoke := h.revokeCodexRefreshReceipts(path); errRevoke != nil {
+			return errRevoke
+		}
+		return os.Remove(path)
+	})
+}
+
+// removeRewrittenAuthFile runs once the account has left the manager, which waits
+// for saves in progress. A refresh or a request that finished while the file was
+// being deleted may have written it again.
+func (h *Handler) removeRewrittenAuthFile(path string) error {
+	if errRemove := h.removeAuthFile(path); errRemove != nil && !errors.Is(errRemove, os.ErrNotExist) {
+		return fmt.Errorf("failed to remove file written during deletion: %w", errRemove)
+	}
+	return nil
+}
+
+func (h *Handler) revokeCodexRefreshReceipts(path string) error {
+	data, errRead := os.ReadFile(path)
+	if errRead != nil {
+		return errRead
+	}
+	// Receipts live in the auth directory even when the login file does not.
+	dirs := []string{filepath.Dir(path)}
+	if authDir := h.currentHandlerAuthDir(); filepath.Clean(authDir) != dirs[0] {
+		dirs = append(dirs, authDir)
+	}
+	for _, dir := range dirs {
+		if errRevoke := codex.RevokeRefreshReceipts(dir, data); errRevoke != nil {
+			return fmt.Errorf("failed to clean up codex credential copies: %w", errRevoke)
+		}
+	}
+	return nil
 }
 
 func isPluginVirtualSourceDelete(name string, auth *coreauth.Auth) bool {

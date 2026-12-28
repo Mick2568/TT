@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 
+	"github.com/MoeForge/moego/ojson"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -16,14 +18,28 @@ import (
 // watcher reloads and credential replacement cannot erase unresolved outcomes.
 type FileRefreshJournal struct{ Dir string }
 
+// refreshJournalFileMu serializes file-journal claims and receipt writes with
+// account deletion revocation so check-and-write cannot interleave in-process.
+var refreshJournalFileMu sync.Mutex
+
+func isValidRefreshJournalKey(key string) bool {
+	if len(key) != 64 {
+		return false
+	}
+	for _, char := range key {
+		if !(char >= '0' && char <= '9' || char >= 'a' && char <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 func (j *FileRefreshJournal) path(key string) (string, error) {
 	if j == nil || j.Dir == "" || len(key) != 64 {
 		return "", fmt.Errorf("invalid refresh journal directory or key")
 	}
-	for _, char := range key {
-		if !(char >= '0' && char <= '9' || char >= 'a' && char <= 'f') {
-			return "", fmt.Errorf("invalid refresh journal key")
-		}
+	if !isValidRefreshJournalKey(key) {
+		return "", fmt.Errorf("invalid refresh journal key")
 	}
 	return filepath.Join(j.Dir, ".codex-refresh", key), nil
 }
@@ -32,6 +48,8 @@ func (j *FileRefreshJournal) RefreshClaim(ctx context.Context, key string) (bool
 	if errContext := ctx.Err(); errContext != nil {
 		return false, &RefreshPreSendError{Stage: "claim", Cause: errContext}
 	}
+	refreshJournalFileMu.Lock()
+	defer refreshJournalFileMu.Unlock()
 	path, errPath := j.path(key)
 	if errPath != nil {
 		return false, &RefreshPreSendError{Stage: "claim", Cause: errPath}
@@ -63,6 +81,8 @@ func (j *FileRefreshJournal) RefreshRead(ctx context.Context, key string) ([]byt
 	if errContext := ctx.Err(); errContext != nil {
 		return nil, errContext
 	}
+	refreshJournalFileMu.Lock()
+	defer refreshJournalFileMu.Unlock()
 	path, errPath := j.path(key)
 	if errPath != nil {
 		return nil, errPath
@@ -87,12 +107,39 @@ func (j *FileRefreshJournal) RefreshComplete(ctx context.Context, key string, re
 	if errPath != nil {
 		return errPath
 	}
-	file, errCreate := os.CreateTemp(path, ".receipt-")
+	refreshJournalFileMu.Lock()
+	defer refreshJournalFileMu.Unlock()
+	if errRevoked := ensureRefreshReceiptCompleteAllowed(path); errRevoked != nil {
+		return errRevoked
+	}
+	return writeRefreshReceiptFile(path, receipt)
+}
+
+func ensureRefreshReceiptCompleteAllowed(dir string) error {
+	receipt, errRead := os.ReadFile(filepath.Join(dir, "receipt"))
+	if errors.Is(errRead, os.ErrNotExist) {
+		return nil
+	}
+	if errRead != nil {
+		return errRead
+	}
+	if !ojson.ValidBytes(receipt) {
+		return nil
+	}
+	if code := ojson.ParseBytes(receipt).Get("rejected").String(); code != "" {
+		return fmt.Errorf("refresh grant revoked: %s", code)
+	}
+	return nil
+}
+
+func writeRefreshReceiptFile(dir string, receipt []byte) error {
+	file, errCreate := os.CreateTemp(dir, ".receipt-")
 	if errCreate != nil {
 		return errCreate
 	}
+	tmpPath := file.Name()
 	defer func() {
-		if errRemove := os.Remove(file.Name()); errRemove != nil && !errors.Is(errRemove, os.ErrNotExist) {
+		if errRemove := os.Remove(tmpPath); errRemove != nil && !errors.Is(errRemove, os.ErrNotExist) {
 			log.Warnf("remove refresh receipt temporary file: %v", errRemove)
 		}
 	}()
@@ -104,16 +151,18 @@ func (j *FileRefreshJournal) RefreshComplete(ctx context.Context, key string, re
 	if errWrite != nil || errClose != nil {
 		return errors.Join(errWrite, errClose)
 	}
-	if errRename := os.Rename(file.Name(), filepath.Join(path, "receipt")); errRename != nil {
+	if errRename := os.Rename(tmpPath, filepath.Join(dir, "receipt")); errRename != nil {
 		return errRename
 	}
-	return syncRefreshDirectory(path)
+	return syncRefreshDirectory(dir)
 }
 
 func (j *FileRefreshJournal) RefreshRelease(ctx context.Context, key string) error {
 	if errContext := ctx.Err(); errContext != nil {
 		return errContext
 	}
+	refreshJournalFileMu.Lock()
+	defer refreshJournalFileMu.Unlock()
 	path, errPath := j.path(key)
 	if errPath != nil {
 		return errPath
