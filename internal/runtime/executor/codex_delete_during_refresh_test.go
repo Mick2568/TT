@@ -32,7 +32,7 @@ func (f refreshTransport) RoundTrip(r *http.Request) (*http.Response, error) { r
 // Deleting an account while both of its logins are being refreshed, and while
 // another request reports its result, must not leave any new credential behind.
 func TestDeleteAuthFileDuringCodexRefreshLeavesNoNewCredentials(t *testing.T) {
-	for _, target := range []string{"name=codex-x.json", "all=true"} {
+	for _, target := range []string{"name=codex-User.json", "all=true"} {
 		for _, reportResult := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/reportResult=%t", target, reportResult), func(t *testing.T) {
 				testDeleteDuringCodexRefresh(t, target, reportResult)
@@ -44,7 +44,7 @@ func TestDeleteAuthFileDuringCodexRefreshLeavesNoNewCredentials(t *testing.T) {
 func testDeleteDuringCodexRefresh(t *testing.T, target string, reportResult bool) {
 	t.Setenv("MANAGEMENT_PASSWORD", "")
 	dir := t.TempDir()
-	path := filepath.Join(dir, "codex-x.json")
+	path := filepath.Join(dir, "codex-User.json")
 	login := []byte(`{"type":"codex","email":"u@example.com","account_id":"acc","refresh_token":"outer-v1","access_token":"a1","expired":"2000-01-01T00:00:00Z",` +
 		`"siwc":{"refresh_token":"siwc-v1","access_token":"s1","client_id":"cid","device_id":"11111111-1111-1111-1111-111111111111","expired":"2000-01-01T00:00:00Z","expires_at":"2000-01-01T00:00:00Z"}}`)
 	cfg := &config.Config{AuthDir: dir}
@@ -62,7 +62,7 @@ func testDeleteDuringCodexRefresh(t *testing.T, target string, reportResult bool
 		if errDecode := json.Unmarshal(login, &metadata); errDecode != nil {
 			t.Fatal(errDecode)
 		}
-		return &coreauth.Auth{ID: "codex-x.json", FileName: "codex-x.json", Provider: "codex", Status: coreauth.StatusActive,
+		return &coreauth.Auth{ID: "codex-User.json", FileName: "codex-User.json", Provider: "codex", Status: coreauth.StatusActive,
 			Metadata: metadata, Attributes: map[string]string{coreauth.AttributePath: path}}
 	}
 	auth := restoreLogin()
