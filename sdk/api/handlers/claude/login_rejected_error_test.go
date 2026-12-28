@@ -81,7 +81,7 @@ type loginReply struct {
 func askEveryInterface(t *testing.T, provider string, auths ...*coreauth.Auth) map[string]loginReply {
 	t.Helper()
 	replies := make(map[string]loginReply)
-	for name, selector := range map[string]coreauth.Selector{"scheduler": &coreauth.RoundRobinSelector{}, "legacy": nil} {
+	for name, selector := range map[string]coreauth.Selector{"scheduler": &coreauth.RoundRobinSelector{}, "legacy": coreauth.NewSessionAffinitySelector(&coreauth.RoundRobinSelector{})} {
 		askWithSelector(t, replies, name, selector, provider, auths...)
 	}
 	return replies
@@ -140,6 +140,9 @@ func TestRejectedLoginUsesOneStableCodeOnEveryInterface(t *testing.T) {
 	} {
 		t.Run(provider, func(t *testing.T) {
 			auth := applyRefreshFailure(expiredLogin("rejected-"+provider, provider), invalidGrant())
+			if provider != "codex" && auth.NextRefreshAfter.IsZero() {
+				t.Error("background refresh retry is no longer scheduled")
+			}
 			for name, got := range askEveryInterface(t, provider, auth) {
 				if got.status != http.StatusServiceUnavailable || got.code != loginRejectedCode || got.calls != 0 {
 					t.Errorf("%s = %+v, want 503 %s without an upstream call", name, got, loginRejectedCode)
@@ -150,6 +153,33 @@ func TestRejectedLoginUsesOneStableCodeOnEveryInterface(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRejectedLoginPoolKeepsItsMessage(t *testing.T) {
+	expired := &coreauth.Error{HTTPStatus: http.StatusBadRequest,
+		Message: `token refresh failed with status 400: {"error":"invalid_grant","error_description":"Refresh token expired"}`}
+	pool := []*coreauth.Auth{
+		applyRefreshFailure(expiredLogin("pool-expired", "claude"), expired),
+		applyRefreshFailure(expiredLogin("pool-retrying", "claude"), invalidGrant()),
+	}
+	for name, got := range askEveryInterface(t, "claude", pool...) {
+		if got.code != loginRejectedCode || !strings.Contains(got.message, "; blocked: unauthorized (1), other (1); last upstream error: ") {
+			t.Errorf("%s = %+v", name, got)
+		}
+	}
+}
+
+// A Codex login has two partitions and records only one refresh error, so an
+// overload of the healthy partition must not look like a rejected login.
+func TestCodexOverloadAfterOtherPartitionWasRejectedIsNotReportedAsRejected(t *testing.T) {
+	auth := applyRefreshFailure(expiredLogin("codex-partition", "codex"), invalidGrant())
+	auth.LastError = &coreauth.Error{HTTPStatus: http.StatusServiceUnavailable, Message: "overloaded"}
+	auth.NextRetryAfter = time.Now().Add(time.Minute)
+	for name, got := range askEveryInterface(t, "codex", auth) {
+		if got.code == loginRejectedCode {
+			t.Errorf("%s = %+v", name, got)
+		}
 	}
 }
 

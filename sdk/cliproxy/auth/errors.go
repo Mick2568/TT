@@ -306,6 +306,9 @@ type CredentialBlockingSummary struct {
 	QuotaCooldown     int `json:"quota_cooldown,omitempty"`
 	Unauthorized      int `json:"unauthorized,omitempty"`
 	Other             int `json:"other,omitempty"`
+
+	// loginRejected overlaps the reasons above and stays out of the wire format.
+	loginRejected int
 }
 
 // Merge combines disjoint candidate sets without re-evaluating their credentials.
@@ -317,6 +320,7 @@ func (c *CredentialBlockingSummary) Merge(other CredentialBlockingSummary) {
 	c.QuotaCooldown += other.QuotaCooldown
 	c.Unauthorized += other.Unauthorized
 	c.Other += other.Other
+	c.loginRejected += other.loginRejected
 }
 
 // RecordCandidate classifies one blocked credential using the server's model
@@ -330,6 +334,9 @@ func (c *CredentialBlockingSummary) RecordCandidate(ctx context.Context, candida
 	}
 	if candidate.Disabled || candidate.Status == StatusDisabled {
 		return
+	}
+	if isLoginRejected(candidate, now) {
+		c.loginRejected++
 	}
 	if codexRefreshMissingAccessForRequest(ctx, candidate, clientHeaders...) {
 		c.Other++
@@ -619,6 +626,23 @@ type authUnavailableError struct {
 	base            *Error
 	retryAfter      time.Duration
 	blockingSummary string
+	terminal        bool
+}
+
+// newCandidatesUnavailableError marks the error terminal when all candidates
+// need a new login. Its text and recovery hint stay those of any other
+// unavailable pool.
+func newCandidatesUnavailableError(total int, next, now time.Time, cause error, reasons CredentialBlockingSummary) error {
+	err := newAuthUnavailableErrorWithCauseAndSummary(next, now, cause, reasons.BlockingSummary())
+	if total == 0 || reasons.loginRejected != total {
+		return err
+	}
+	if unavailable, ok := errors.AsType[*authUnavailableError](err); ok {
+		unavailable.terminal = true
+		return unavailable
+	}
+	base, _ := errors.AsType[*Error](err)
+	return NewTerminalAuthError(base, cause)
 }
 
 func newAuthUnavailableError(next, now time.Time) error {
@@ -727,6 +751,11 @@ func (e *authUnavailableError) Is(target error) bool {
 	return false
 }
 
+// IsTerminalAuth reports whether every candidate needs a new login.
+func (e *authUnavailableError) IsTerminalAuth() bool {
+	return e != nil && (e.terminal || IsTerminalAuthError(e.cause))
+}
+
 func (e *authUnavailableError) StatusCode() int {
 	if e == nil || e.base == nil {
 		return 0
@@ -765,6 +794,7 @@ func (e *authUnavailableError) WithAuthError(cause *Error) error {
 		base:            cause,
 		retryAfter:      e.retryAfter,
 		blockingSummary: e.blockingSummary,
+		terminal:        e.terminal,
 	}
 }
 

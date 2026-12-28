@@ -127,7 +127,7 @@ func buildErrorResponseBodyWithError(status int, errText string, err error, forc
 			},
 		})
 		if errMarshal != nil {
-			return []byte(fmt.Sprintf(`{"error":{"message":%q,"type":"authentication_error","code":"upstream_authentication_required","retryable":false}}`, message))
+			return []byte(fmt.Sprintf(`{"error":{"message":%q,"type":"authentication_error","code":%q,"retryable":false}}`, message, UpstreamAuthenticationRequiredCode))
 		}
 		return payload
 	}

@@ -1151,7 +1151,7 @@ func (m *Manager) availableAuthsForRouteModelForRequest(ctx context.Context, aut
 		if reason != blockReasonDisabled && next.After(now) && (earliest.IsZero() || next.Before(earliest)) {
 			earliest = next
 		}
-		if isLoginRejected(candidate, now) {
+		if hasUnauthorizedAuthFailure(candidate) {
 			unauthorizedCount++
 		}
 	}
@@ -1176,7 +1176,7 @@ func (m *Manager) availableAuthsForRouteModelForRequest(ctx context.Context, aut
 			return nil, newModelCooldownErrorForCandidates(routeModel, providerForError, resetIn, lastCandidateErr, claudeCooldown, claudeSignals)
 		}
 		if unauthorizedCount == len(auths) && len(auths) > 0 {
-			terminalCause := latestUnauthorizedCandidateError(auths, now)
+			terminalCause := latestUnauthorizedCandidateError(auths)
 			if terminalCause == nil {
 				terminalCause = lastCandidateErr
 			}
@@ -1187,7 +1187,7 @@ func (m *Manager) availableAuthsForRouteModelForRequest(ctx context.Context, aut
 				HTTPStatus: http.StatusServiceUnavailable,
 			}, terminalCause)
 		}
-		return nil, newAuthUnavailableErrorWithCauseAndSummary(earliest, now, lastCandidateErr, blockingReasons.BlockingSummary())
+		return nil, newCandidatesUnavailableError(len(auths), earliest, now, lastCandidateErr, blockingReasons)
 	}
 
 	return availableAuthsFromPriorityBuckets(availableByPriority, allPriorities), nil
@@ -1299,13 +1299,13 @@ func restoreModelCooldownErrorModel(err error, requestedModel string) error {
 	)
 }
 
-func latestUnauthorizedCandidateError(auths []*Auth, now time.Time) error {
+func latestUnauthorizedCandidateError(auths []*Auth) error {
 	var latestTime time.Time
 	var latestAuthID string
 	var latestErr error
 
 	for _, candidate := range auths {
-		if candidate == nil || !isLoginRejected(candidate, now) {
+		if candidate == nil || !hasUnauthorizedAuthFailure(candidate) {
 			continue
 		}
 		curTime := candidate.UpdatedAt

@@ -4931,11 +4931,14 @@ func HasUnauthorizedAuthFailure(auth *Auth) bool {
 // usable. It includes logins still retrying in the background because the
 // provider answered a refresh with a generic invalid_grant. Transport failures,
 // overloads and cooldowns never qualify, nor does a still usable access token.
+// Codex refresh errors may belong to the login partition a request does not use,
+// so Codex only qualifies through its own terminal state.
 func isLoginRejected(auth *Auth, now time.Time) bool {
 	if hasUnauthorizedAuthFailure(auth) {
 		return true
 	}
-	if auth == nil || auth.Disabled || auth.Status == StatusDisabled || !isInvalidGrantResultError(auth.RefreshError) {
+	if auth == nil || auth.Disabled || auth.Status == StatusDisabled ||
+		strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") || !isInvalidGrantResultError(auth.RefreshError) {
 		return false
 	}
 	return !auth.HasValidAccessToken(now) || hasRejectedActiveAccessToken(auth)

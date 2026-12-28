@@ -740,7 +740,7 @@ func (s *authScheduler) mixedUnavailableErrorLocked(providers []string, model st
 		if shard == nil {
 			continue
 		}
-		localTotal, localCooldownCount, localUnauthorizedCount, localEarliest := shard.availabilitySummaryLocked(now, predicate)
+		localTotal, localCooldownCount, localUnauthorizedCount, localEarliest := shard.availabilitySummaryLocked(predicate)
 		total += localTotal
 		cooldownCount += localCooldownCount
 		unauthorizedCount += localUnauthorizedCount
@@ -810,7 +810,7 @@ func (s *authScheduler) mixedUnavailableErrorLocked(providers []string, model st
 			HTTPStatus: http.StatusServiceUnavailable,
 		}, terminalCause)
 	}
-	return newAuthUnavailableErrorWithCauseAndSummary(earliest, now, lastCandidateErr, blockingReasons.BlockingSummary())
+	return newCandidatesUnavailableError(total, earliest, now, lastCandidateErr, blockingReasons)
 }
 
 func wrapImageGenerationNoCandidateError(err error, eligibility authSelectionEligibility, tried map[string]struct{}, hasDisabledCandidate func() bool) error {
@@ -1604,7 +1604,7 @@ func (m *modelScheduler) readyCountAtPriorityLocked(preferWebsocket bool, priori
 // unavailableErrorLocked returns the correct unavailable or cooldown error for the shard.
 func (m *modelScheduler) unavailableErrorLocked(provider, model string, predicate func(*scheduledAuth) bool) error {
 	now := time.Now()
-	total, cooldownCount, unauthorizedCount, earliest := m.availabilitySummaryLocked(now, predicate)
+	total, cooldownCount, unauthorizedCount, earliest := m.availabilitySummaryLocked(predicate)
 	_, _, _, authErr, _, _ := m.candidateErrorsLocked(model, predicate)
 	lastCandidateErr, _, _ := m.latestCandidateErrorWithTimeLocked(model, predicate)
 	if total == 0 {
@@ -1635,7 +1635,7 @@ func (m *modelScheduler) unavailableErrorLocked(provider, model string, predicat
 		}, terminalCause)
 	}
 	blockingReasons := m.blockingReasonsLocked(model, now, predicate)
-	return newAuthUnavailableErrorWithCauseAndSummary(earliest, now, lastCandidateErr, blockingReasons.BlockingSummary())
+	return newCandidatesUnavailableError(total, earliest, now, lastCandidateErr, blockingReasons)
 }
 
 func (m *modelScheduler) blockingReasonsLocked(model string, now time.Time, predicate func(*scheduledAuth) bool) CredentialBlockingSummary {
@@ -1734,7 +1734,7 @@ func (m *modelScheduler) candidateErrorsLocked(model string, predicate func(*sch
 }
 
 // availabilitySummaryLocked summarizes total candidates, cooldown count, and earliest retry time.
-func (m *modelScheduler) availabilitySummaryLocked(now time.Time, predicate func(*scheduledAuth) bool) (int, int, int, time.Time) {
+func (m *modelScheduler) availabilitySummaryLocked(predicate func(*scheduledAuth) bool) (int, int, int, time.Time) {
 	if m == nil {
 		return 0, 0, 0, time.Time{}
 	}
@@ -1750,7 +1750,7 @@ func (m *modelScheduler) availabilitySummaryLocked(now time.Time, predicate func
 		if entry == nil || entry.auth == nil {
 			continue
 		}
-		if isLoginRejected(entry.auth, now) {
+		if hasUnauthorizedAuthFailure(entry.auth) {
 			unauthorizedCount++
 		}
 		if entry.state == scheduledStateCooldown {
