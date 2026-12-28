@@ -2854,11 +2854,8 @@ func applyCredentialResult(ctx context.Context, auth *Auth, result Result, model
 		effect.stale = true
 		return effect
 	}
-	if result.Success {
-		auth.reissuedAccessToken = ""
-	}
-	wasDisabled := auth.Disabled
-	wasTerminalUnauthorized := hasUnauthorizedAuthFailure(auth)
+	auth.settleReissuedToken(result)
+	wasDisabled, wasTerminalUnauthorized := auth.Disabled, hasUnauthorizedAuthFailure(auth)
 	var modelExecution, observed, reset time.Time
 	if modelState != nil {
 		modelExecution, observed, reset = modelState.UpdatedAt, modelState.LastObservedAt, modelState.QuotaResetAt
@@ -4951,15 +4948,29 @@ func isLoginRejected(auth *Auth, now time.Time) bool {
 		(rejected || !auth.HasValidAccessToken(now))
 }
 
+// settleReissuedToken forgets the renewal once a request succeeds: the token is
+// then an ordinary one.
+func (a *Auth) settleReissuedToken(result Result) {
+	if result.Success {
+		a.reissuedAccessToken = ""
+	}
+}
+
 // isRefusedRefresh reports whether a recorded refresh error is the provider's
-// explicit refusal. The status decides, so an overload that merely mentions
-// invalid_grant is not a refusal.
+// explicit refusal of this login. The status decides, so an overload that merely
+// mentions invalid_grant is not a refusal. A rejected OAuth client is not either:
+// it concerns the app, and would condemn every login at once.
 func isRefusedRefresh(err *Error) bool {
 	status := statusCodeFromResult(err)
 	if status != http.StatusBadRequest && status != http.StatusUnauthorized {
 		return false
 	}
-	return err.Code != "refresh_outcome_unknown" && err.Code != "refresh_failed"
+	switch err.Code {
+	case "refresh_outcome_unknown", "refresh_failed", "invalid_client", "unauthorized_client":
+		return false
+	default:
+		return !strings.Contains(err.Message, "invalid_client") && !strings.Contains(err.Message, "unauthorized_client")
+	}
 }
 
 func hasDisabledInvalidGrantFailure(auth *Auth) bool {

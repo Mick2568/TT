@@ -326,14 +326,11 @@ func (c *CredentialBlockingSummary) Merge(other CredentialBlockingSummary) {
 // RecordCandidate classifies one blocked credential using the server's model
 // and account state. Callers must filter out ineligible candidates first.
 func (c *CredentialBlockingSummary) RecordCandidate(ctx context.Context, candidate *Auth, model string, now time.Time, clientHeaders ...http.Header) {
-	if c == nil || candidate == nil {
+	if c == nil || candidate == nil || candidate.Disabled || candidate.Status == StatusDisabled {
 		return
 	}
 	if UsesPublishedCredentialModels(candidate.Provider) {
 		model = resolveAuthModelKeys(candidate, model, candidate.ModelStates, identityModelState).Current
-	}
-	if candidate.Disabled || candidate.Status == StatusDisabled {
-		return
 	}
 	if isLoginRejected(candidate, now) {
 		c.loginRejected++

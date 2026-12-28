@@ -97,9 +97,9 @@ func applyRefreshFailure(auth *coreauth.Auth, err error) *coreauth.Auth {
 }
 
 type loginReply struct {
-	status        int
-	code, message string
-	calls         int
+	status              int
+	kind, code, message string
+	calls               int
 }
 
 // askEveryInterface sends one request per interface and mode through both the
@@ -149,6 +149,7 @@ func askWithSelector(t *testing.T, replies map[string]loginReply, label string, 
 			raw := recorder.Body.Bytes()
 			replies[fmt.Sprintf("%s %s stream=%t", label, path, stream)] = loginReply{
 				status:  recorder.Code,
+				kind:    ojson.GetBytesNoCopy(raw, "error.type").String(),
 				code:    ojson.GetBytesNoCopy(raw, "error.code").String(),
 				message: ojson.GetBytesNoCopy(raw, "error.message").String(),
 				calls:   executor.calls,
@@ -172,6 +173,13 @@ func TestRejectedLoginUsesOneStableCodeOnEveryInterface(t *testing.T) {
 			for name, got := range askEveryInterface(t, provider, auth) {
 				if got.status != http.StatusServiceUnavailable || got.code != loginRejectedCode || got.calls != 0 {
 					t.Errorf("%s = %+v, want 503 %s without an upstream call", name, got, loginRejectedCode)
+				}
+				wantKind := "authentication_error"
+				if strings.Contains(name, "/v1/messages") {
+					wantKind = "api_error"
+				}
+				if got.kind != wantKind {
+					t.Errorf("%s type = %q, want %q", name, got.kind, wantKind)
 				}
 				if !strings.HasPrefix(got.message, "auth_unavailable: no auth available (providers="+provider+", model=") ||
 					!strings.HasSuffix(got.message, "; last upstream error: "+cause) {
@@ -271,7 +279,9 @@ func TestLoginStateAfterInferenceFailure(t *testing.T) {
 		rejected  bool
 	}{
 		"refresh refused":           {unauthorized, refreshFails(400, `{"error":"invalid_grant","error_description":"x"}`), true},
-		"refresh unauthorized":      {unauthorized, refreshFails(401, `{"error":"invalid_client"}`), true},
+		"refresh unauthorized":      {unauthorized, refreshFails(401, `{"error":"unauthorized"}`), true},
+		"our client is refused":     {unauthorized, refreshFails(401, `{"error":"invalid_client"}`), false},
+		"our client is refused 400": {unauthorized, refreshFails(400, `{"error":"unauthorized_client"}`), false},
 		"still 401 after a refresh": {unauthorized, refreshSucceeds, true},
 		"refresh 500":               {unauthorized, refreshFails(500, overloaded), false},
 		"refresh 503":               {unauthorized, refreshFails(503, overloaded), false},

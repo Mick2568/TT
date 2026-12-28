@@ -96,6 +96,15 @@ func MergePreparedAuth(base, current, updated *Auth) *Auth {
 	return mergeAuthContent(base, current, updated)
 }
 
+// mergeRejectedTokens takes the renewal mark from updated only for a token that
+// current does not have yet, so it cannot undo a success recorded meanwhile.
+func mergeRejectedTokens(current, updated, merged *Auth) {
+	applyPreservedRejectedTokens(current, merged, true)
+	if token := authAccessToken(merged); token == authAccessToken(updated) && token != authAccessToken(current) {
+		merged.reissuedAccessToken = updated.reissuedAccessToken
+	}
+}
+
 // MergeRefreshedAuth merges the refresh results from updated (derived from base)
 // into the latest runtime auth current, preserving concurrent user modifications
 // and active cooldowns.
@@ -114,10 +123,7 @@ func MergeRefreshedAuth(base, current, updated *Auth) *Auth {
 	}
 
 	// 1. Refresh Lifecycle Timestamps
-	applyPreservedRejectedTokens(current, merged, true)
-	if authAccessToken(merged) == authAccessToken(updated) {
-		merged.reissuedAccessToken = updated.reissuedAccessToken
-	}
+	mergeRejectedTokens(current, updated, merged)
 	if !updated.LastRefreshedAt.IsZero() {
 		merged.LastRefreshedAt = updated.LastRefreshedAt
 	}

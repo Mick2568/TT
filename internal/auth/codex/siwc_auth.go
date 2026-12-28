@@ -127,6 +127,16 @@ func (o *CodexAuth) GenerateSIWCReauthURL(clientID, state, nonce, deviceID, redi
 	return parsed.String(), nil
 }
 
+func siwcStatusError(grantType string, resp *http.Response, body []byte) error {
+	if grantType == "refresh_token" && isTransientRefreshStatus(resp.StatusCode) {
+		return &RefreshOutcomeUnknownError{Stage: "response-status", Cause: fmt.Errorf("OpenAI OAuth token request failed (%d)", resp.StatusCode)}
+	}
+	if requestID := strings.TrimSpace(resp.Header.Get("x-request-id")); requestID != "" {
+		return fmt.Errorf("OpenAI OAuth token request failed (%d, request_id=%q): %s", resp.StatusCode, requestID, strings.TrimSpace(string(body)))
+	}
+	return fmt.Errorf("OpenAI OAuth token request failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+}
+
 func (o *CodexAuth) requestSIWCToken(ctx context.Context, form url.Values, clientID, deviceID string, requireIDToken bool) (result *CodexSIWCTokenData, errResult error) {
 	stage := "request-create"
 	defer func() {
@@ -167,13 +177,7 @@ func (o *CodexAuth) requestSIWCToken(ctx context.Context, form url.Values, clien
 	}
 	if resp.StatusCode != http.StatusOK {
 		stage = "response-status"
-		if form.Get("grant_type") == "refresh_token" && isTransientRefreshStatus(resp.StatusCode) {
-			return nil, &RefreshOutcomeUnknownError{Stage: stage, Cause: fmt.Errorf("OpenAI OAuth token request failed (%d)", resp.StatusCode)}
-		}
-		if requestID := strings.TrimSpace(resp.Header.Get("x-request-id")); requestID != "" {
-			return nil, fmt.Errorf("OpenAI OAuth token request failed (%d, request_id=%q): %s", resp.StatusCode, requestID, strings.TrimSpace(string(body)))
-		}
-		return nil, fmt.Errorf("OpenAI OAuth token request failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, siwcStatusError(form.Get("grant_type"), resp, body)
 	}
 
 	stage = "response-decode"
