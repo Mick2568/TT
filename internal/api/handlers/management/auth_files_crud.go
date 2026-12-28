@@ -241,7 +241,7 @@ func (h *Handler) deleteAllAuthFiles(ctx context.Context) (int, error) {
 			if v8Mode {
 				h.reconcileRemovedV8SourceAuths(ctx, full, resolvedFull, "")
 			} else {
-				h.removeAuthsForPath(ctx, full, "")
+				h.removeAuth(ctx, full)
 			}
 			return h.removeRewrittenAuthFile(full)
 		}()
