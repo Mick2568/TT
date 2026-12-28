@@ -368,8 +368,9 @@ type AntigravityConfig struct {
 
 	// DisableSameAuthRetry returns transient upstream failures (short 429s,
 	// overloads and gateway errors) to the caller instead of resending the request
-	// up to three times on the same credential. Defaults to false. The single
-	// resend after a refreshed 401 is not affected.
+	// up to three times on the same credential. Defaults to false. request-retry
+	// rounds, the credits fallback and the single resend after a refreshed 401 are
+	// controlled elsewhere and not affected.
 	DisableSameAuthRetry bool `yaml:"disable-same-auth-retry,omitempty" json:"disable-same-auth-retry,omitempty"`
 }
 
