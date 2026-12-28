@@ -376,6 +376,9 @@ func (e *AntigravityExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
 			headersReady <- cloned
 		}
 		emitChunk := func(chunk cliproxyexecutor.StreamChunk) bool {
+			if chunk.Err == nil && !publishedHeaders {
+				publishHeaders(e.attachAntigravityUsage(ctx, auth, selection.ID, activeHeaders.Clone()))
+			}
 			publishHeaders(activeHeaders)
 			if chunk.Err != nil {
 				// Classify pre-first-chunk cancellation before publishing the error

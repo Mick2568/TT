@@ -842,6 +842,7 @@ unaryLegLoop:
 	if respHeaders == nil && httpResp != nil {
 		respHeaders = httpResp.Header.Clone()
 	}
+	respHeaders = e.attachAntigravityUsage(ctx, auth, selection.ID, respHeaders)
 	resp = cliproxyexecutor.Response{Payload: converted, Headers: respHeaders}
 	reporter.EnsurePublished(ctx)
 	return resp, nil
@@ -1682,6 +1683,7 @@ claudeLegLoop:
 	if respHeaders == nil && httpResp != nil {
 		respHeaders = httpResp.Header.Clone()
 	}
+	respHeaders = e.attachAntigravityUsage(ctx, auth, selection.ID, respHeaders)
 	resp = cliproxyexecutor.Response{Payload: converted, Headers: respHeaders}
 	reporter.EnsurePublished(ctx)
 
