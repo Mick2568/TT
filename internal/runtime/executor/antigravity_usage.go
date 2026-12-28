@@ -89,6 +89,15 @@ func (e *AntigravityExecutor) attachAntigravityUsage(ctx context.Context, auth *
 	return setAntigravityUsageHeaders(headers, entry.groups, model, now)
 }
 
+// streamUsageHeaders attaches the usage to a copy of the stream headers. Once
+// the headers are published, or on an error chunk, they pass through unchanged.
+func (e *AntigravityExecutor) streamUsageHeaders(ctx context.Context, auth *cliproxyauth.Auth, model string, headers http.Header, skip bool) http.Header {
+	if skip {
+		return headers
+	}
+	return e.attachAntigravityUsage(ctx, auth, model, headers.Clone())
+}
+
 // startAntigravityUsageFetch builds the request and client on the caller's
 // goroutine, so the background part no longer depends on auth or ctx.
 func (e *AntigravityExecutor) startAntigravityUsageFetch(ctx context.Context, auth *cliproxyauth.Auth, key antigravityUsageKey, token string, now time.Time) {
