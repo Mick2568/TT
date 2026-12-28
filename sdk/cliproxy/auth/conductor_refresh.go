@@ -1050,6 +1050,11 @@ func applyPreservedRejectedTokens(existing, updated *Auth, isRefresh bool) {
 	} else {
 		updated.RejectedSIWCAccessToken = ""
 	}
+	if token := authAccessToken(updated); token == authAccessToken(existing) {
+		updated.reissuedAccessToken = existing.reissuedAccessToken
+	} else if isRefresh && hasRejectedActiveAccessToken(existing) {
+		updated.reissuedAccessToken = token
+	}
 	if shouldPreserveRejectedAccessToken(existing, updated, isRefresh) {
 		updated.RejectedAccessToken = existing.RejectedAccessToken
 	} else if IsCodexUseSIWC(updated) && updated.RejectedSIWCAccessToken != "" {

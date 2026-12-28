@@ -3,7 +3,6 @@ package auth
 import (
 	"context"
 	"errors"
-	"net/http"
 	"sort"
 	"strings"
 	"sync"
@@ -803,14 +802,9 @@ func (s *authScheduler) mixedUnavailableErrorLocked(providers []string, model st
 		if terminalCause == nil {
 			terminalCause = lastCandidateErr
 		}
-		return NewTerminalAuthError(&Error{
-			Code:       "auth_unavailable",
-			Message:    "no auth available",
-			Retryable:  false,
-			HTTPStatus: http.StatusServiceUnavailable,
-		}, terminalCause)
+		return newUnauthorizedPoolError(blockingReasons.loginRejected == total, terminalCause)
 	}
-	return newAuthUnavailableErrorWithCauseAndSummary(earliest, now, lastCandidateErr, blockingReasons.BlockingSummary())
+	return newCandidatesUnavailableError(total, earliest, now, lastCandidateErr, blockingReasons)
 }
 
 func wrapImageGenerationNoCandidateError(err error, eligibility authSelectionEligibility, tried map[string]struct{}, hasDisabledCandidate func() bool) error {
@@ -1622,20 +1616,15 @@ func (m *modelScheduler) unavailableErrorLocked(provider, model string, predicat
 		claudeCooldown, _, _, claudeSignals := m.claudeCooldownSummaryLocked(provider, model, now, predicate)
 		return newModelCooldownErrorForCandidates(model, providerForError, resetIn, lastCandidateErr, claudeCooldown, claudeSignals)
 	}
+	blockingReasons := m.blockingReasonsLocked(model, now, predicate)
 	if unauthorizedCount == total {
 		terminalCause := authErr
 		if terminalCause == nil {
 			terminalCause = lastCandidateErr
 		}
-		return NewTerminalAuthError(&Error{
-			Code:       "auth_unavailable",
-			Message:    "no auth available",
-			Retryable:  false,
-			HTTPStatus: http.StatusServiceUnavailable,
-		}, terminalCause)
+		return newUnauthorizedPoolError(blockingReasons.loginRejected == total, terminalCause)
 	}
-	blockingReasons := m.blockingReasonsLocked(model, now, predicate)
-	return newAuthUnavailableErrorWithCauseAndSummary(earliest, now, lastCandidateErr, blockingReasons.BlockingSummary())
+	return newCandidatesUnavailableError(total, earliest, now, lastCandidateErr, blockingReasons)
 }
 
 func (m *modelScheduler) blockingReasonsLocked(model string, now time.Time, predicate func(*scheduledAuth) bool) CredentialBlockingSummary {

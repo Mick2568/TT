@@ -182,10 +182,14 @@ type Auth struct {
 	// cooldownExpiredSeq is the monotonic execution sequence watermark captured
 	// when an auth-level non-quota cooldown expired and was cleared. Late
 	// non-token-rejection failures stamped at or below it must not re-cool.
-	cooldownExpiredSeq           uint64    `json:"-"`
-	forceCooldownUntil           time.Time `json:"-"`
-	quotaForceCooldownUntil      time.Time `json:"-"`
-	credQuotaForceUntil          time.Time `json:"-"`
+	cooldownExpiredSeq      uint64    `json:"-"`
+	forceCooldownUntil      time.Time `json:"-"`
+	quotaForceCooldownUntil time.Time `json:"-"`
+	credQuotaForceUntil     time.Time `json:"-"`
+	// reissuedAccessToken is the token obtained because the previous one got a
+	// 401, until a request succeeds with it. A 401 for this token too means
+	// renewing does not help.
+	reissuedAccessToken          string    `json:"-"`
 	credentialRetryAfter         time.Time `json:"-"`
 	authCredentialRebindUntil    time.Time `json:"-"`
 	nonAuthCredentialRetryAfter  time.Time `json:"-"`

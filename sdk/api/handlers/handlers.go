@@ -58,6 +58,10 @@ type ErrorDetail struct {
 	Retryable *bool `json:"retryable,omitempty"`
 }
 
+// UpstreamAuthenticationRequiredCode marks requests refused locally because no
+// credential can serve them until someone signs in again.
+const UpstreamAuthenticationRequiredCode = "upstream_authentication_required"
+
 const idempotencyKeyMetadataKey = "idempotency_key"
 
 const (
@@ -118,12 +122,12 @@ func buildErrorResponseBodyWithError(status int, errText string, err error, forc
 			Error: ErrorDetail{
 				Message:   message,
 				Type:      "authentication_error",
-				Code:      "upstream_authentication_required",
+				Code:      UpstreamAuthenticationRequiredCode,
 				Retryable: &r,
 			},
 		})
 		if errMarshal != nil {
-			return []byte(fmt.Sprintf(`{"error":{"message":%q,"type":"authentication_error","code":"upstream_authentication_required","retryable":false}}`, message))
+			return []byte(fmt.Sprintf(`{"error":{"message":%q,"type":"authentication_error","code":%q,"retryable":false}}`, message, UpstreamAuthenticationRequiredCode))
 		}
 		return payload
 	}

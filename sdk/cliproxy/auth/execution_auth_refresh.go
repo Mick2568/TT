@@ -334,7 +334,7 @@ func (m *Manager) withExecutionAuthRefresh(ctx context.Context, opts executionAu
 				updated.NextRefreshAfter = exp
 			}
 		}
-		applyPreservedRejectedTokens(base, updated, true)
+		applyExecutionRefreshTokens(callCtx, base, updated)
 		canServeWithAccessToken := !updated.RequiresSignIn || updated.HasValidAccessToken(now)
 		if canServeWithAccessToken && (updated.RejectedAccessToken == "" || authAccessToken(updated) != updated.RejectedAccessToken) {
 			updated.RefreshFailures = 0
@@ -407,6 +407,15 @@ func (m *Manager) withExecutionAuthRefresh(ctx context.Context, opts executionAu
 		ephemeral: opts.ephemeral,
 	})
 	return context.WithValue(ctx, executionAuthRefreshContextKey{}, executionAuthRefreshHandler(handler))
+}
+
+// applyExecutionRefreshTokens also marks a token that replaces one the provider
+// just rejected inside the same request.
+func applyExecutionRefreshTokens(ctx context.Context, base, updated *Auth) {
+	applyPreservedRejectedTokens(base, updated, true)
+	if rejected := rejectedAccessTokenFromContext(ctx); rejected != "" && rejected != authAccessToken(updated) {
+		updated.reissuedAccessToken = authAccessToken(updated)
+	}
 }
 
 func preparedAuthMatchesBase(base, updated *Auth) bool {

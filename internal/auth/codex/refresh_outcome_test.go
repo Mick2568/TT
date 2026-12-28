@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -155,6 +156,26 @@ func TestRefreshHTTPFailureDoesNotProveReplaySafe(t *testing.T) {
 			_, errRefresh := auth.RefreshTokensWithRetry(context.Background(), "unknown-http-outcome", 2)
 			if errRefresh == nil || calls != 1 {
 				t.Fatalf("status %d cannot authorize replay: calls = %d, error = %v", status, calls, errRefresh)
+			}
+		})
+	}
+}
+
+// An overload that mentions an OAuth error name is not the provider refusing the login.
+func TestRefreshOverloadMentioningInvalidGrantIsNotARejection(t *testing.T) {
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			resetCodexRefreshGroupForTest()
+			t.Cleanup(resetCodexRefreshGroupForTest)
+			auth := &CodexAuth{httpClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"error":"temporarily_unavailable","error_description":"invalid_grant (401)"}`)), Request: req}, nil
+			})}}
+			if _, errRefresh := auth.RefreshTokensWithRetry(context.Background(), "overloaded-grant", 1); !IsRefreshOutcomeUnknown(errRefresh) {
+				t.Errorf("outer refresh = %v, want an unknown outcome", errRefresh)
+			}
+			form := url.Values{"grant_type": {"refresh_token"}}
+			if _, errRefresh := auth.requestSIWCToken(context.Background(), form, "client", "device", false); !IsRefreshOutcomeUnknown(errRefresh) {
+				t.Errorf("SIWC refresh = %v, want an unknown outcome", errRefresh)
 			}
 		})
 	}

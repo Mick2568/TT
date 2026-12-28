@@ -554,6 +554,7 @@ func (h *ClaudeCodeAPIHandler) forwardClaudeStreamWithState(c *gin.Context, flus
 
 type claudeErrorDetail struct {
 	Type    string              `json:"type"`
+	Code    string              `json:"code,omitempty"`
 	Message string              `json:"message"`
 	Details *claudeErrorDetails `json:"details,omitempty"`
 }
@@ -629,6 +630,8 @@ func (h *ClaudeCodeAPIHandler) toClaudeErrorWithResolvedStatus(msg *interfaces.E
 	}
 	if clienterror.IsClaudeThreadNotFound(status, errors.New(errText)) {
 		response.Error.Details = &claudeErrorDetails{ErrorCode: "thread_not_found"}
+	} else if coreauth.IsTerminalAuthError(errCause) {
+		response.Error.Code = handlers.UpstreamAuthenticationRequiredCode
 	}
 	return response
 }
