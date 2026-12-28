@@ -4927,6 +4927,20 @@ func HasUnauthorizedAuthFailure(auth *Auth) bool {
 	return hasUnauthorizedAuthFailure(auth)
 }
 
+// isLoginRejected reports whether only a new login can make the credential
+// usable. It includes logins still retrying in the background because the
+// provider answered a refresh with a generic invalid_grant. Transport failures,
+// overloads and cooldowns never qualify, nor does a still usable access token.
+func isLoginRejected(auth *Auth, now time.Time) bool {
+	if hasUnauthorizedAuthFailure(auth) {
+		return true
+	}
+	if auth == nil || auth.Disabled || auth.Status == StatusDisabled || !isInvalidGrantResultError(auth.RefreshError) {
+		return false
+	}
+	return !auth.HasValidAccessToken(now) || hasRejectedActiveAccessToken(auth)
+}
+
 func hasDisabledInvalidGrantFailure(auth *Auth) bool {
 	if auth == nil {
 		return false
