@@ -278,7 +278,7 @@ func TestGinLogrusLoggerHealthProbeStatus(t *testing.T) {
 	}
 }
 
-func TestGinLogrusLoggerOmitsGoogleUltraCallbackQuery(t *testing.T) {
+func TestGinLogrusLoggerOmitsCallbackQueries(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	logger := log.StandardLogger()
 	previousHooks := logger.ReplaceHooks(make(log.LevelHooks))
@@ -289,21 +289,20 @@ func TestGinLogrusLoggerOmitsGoogleUltraCallbackQuery(t *testing.T) {
 
 	engine := gin.New()
 	engine.Use(GinLogrusLogger())
-	engine.GET("/google-ultra/callback", func(c *gin.Context) {
-		c.Status(http.StatusOK)
-	})
-
-	recorder := httptest.NewRecorder()
-	engine.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/google-ultra/callback?code=secret-auth-code&state=secret-state-token", nil))
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", recorder.Code)
-	}
-	entries := hook.AllEntries()
-	if len(entries) == 0 {
-		t.Fatal("expected access log entry")
-	}
-	msg := entries[len(entries)-1].Message
-	if strings.Contains(msg, "secret-auth-code") || strings.Contains(msg, "secret-state-token") || strings.Contains(msg, "?") {
-		t.Fatalf("callback access log leaked query parameters: %q", msg)
+	for _, path := range []string{"/google-ultra/callback", "/anthropic/callback", "/codex/callback", "/antigravity/callback", "/callback", "/devin/callback", "/v0/management/oauth-callback"} {
+		engine.GET(path, func(c *gin.Context) { c.Status(http.StatusOK) })
+		hook.Reset()
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path+"?code=secret-auth-code&state=secret-state-token", nil))
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("%s status = %d, want 200", path, recorder.Code)
+		}
+		entries := hook.AllEntries()
+		if len(entries) != 1 {
+			t.Fatalf("%s: got %d access log entries, want 1", path, len(entries))
+		}
+		if msg := entries[0].Message; strings.Contains(msg, "secret") || strings.Contains(msg, "?") {
+			t.Errorf("callback access log leaked query parameters: %q", msg)
+		}
 	}
 }
