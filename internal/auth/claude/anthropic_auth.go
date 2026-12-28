@@ -51,6 +51,11 @@ var (
 	claudeRefreshBlock = make(map[string]time.Time)
 )
 
+// unauthorizedError carries the status, because callers no longer read it from the text.
+type unauthorizedError struct{ error }
+
+func (unauthorizedError) StatusCode() int { return http.StatusUnauthorized }
+
 type refreshHTTPError struct {
 	status    int
 	message   string
@@ -291,7 +296,11 @@ func (o *ClaudeAuth) fetchOAuthControlPlaneJSON(ctx context.Context, endpoint, a
 		return nil, fmt.Errorf("read Claude OAuth %s response: %w", label, errRead)
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, fmt.Errorf("fetch Claude OAuth %s failed with status %d", label, resp.StatusCode)
+		err := fmt.Errorf("fetch Claude OAuth %s failed with status %d", label, resp.StatusCode)
+		if resp.StatusCode == http.StatusUnauthorized {
+			return nil, unauthorizedError{err}
+		}
+		return nil, err
 	}
 	return body, nil
 }
