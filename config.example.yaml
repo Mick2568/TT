@@ -146,6 +146,11 @@ management:
   # When enabled, the panel is only downloaded on first access if missing, and never auto-updated afterward.
   # disable-auto-update-panel: false
 
+  # Pin the management panel to one approved management.html by its SHA-256 digest (default: unset).
+  # When set, the panel is never downloaded, not even when the file is missing, and /management.html
+  # returns 404 unless the local file matches. Replace the file and this value together to upgrade.
+  # panel-sha256: ""
+
   # Base URL of remote management API when using TUI client mode (tt --tui).
   # Defaults to http://127.0.0.1:<port> if not set. Can also be set via --management-base-url.
   # base-url: "https://proxy.example.com"

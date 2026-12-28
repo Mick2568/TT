@@ -613,36 +613,7 @@ func BuildConfigChangeDetails(oldCfg, newCfg *config.Config) []string {
 		changes = append(changes, entries...)
 	}
 
-	// Remote management (never print the key)
-	if oldCfg.RemoteManagement.AllowRemote != newCfg.RemoteManagement.AllowRemote {
-		changes = append(changes, fmt.Sprintf("remote-management.allow-remote: %t -> %t", oldCfg.RemoteManagement.AllowRemote, newCfg.RemoteManagement.AllowRemote))
-	}
-	if oldCfg.RemoteManagement.DisableControlPanel != newCfg.RemoteManagement.DisableControlPanel {
-		changes = append(changes, fmt.Sprintf("remote-management.disable-control-panel: %t -> %t", oldCfg.RemoteManagement.DisableControlPanel, newCfg.RemoteManagement.DisableControlPanel))
-	}
-	if oldCfg.RemoteManagement.DisableAutoUpdatePanel != newCfg.RemoteManagement.DisableAutoUpdatePanel {
-		changes = append(changes, fmt.Sprintf("remote-management.disable-auto-update-panel: %t -> %t", oldCfg.RemoteManagement.DisableAutoUpdatePanel, newCfg.RemoteManagement.DisableAutoUpdatePanel))
-	}
-	oldPanelRepo := strings.TrimSpace(oldCfg.RemoteManagement.PanelGitHubRepository)
-	newPanelRepo := strings.TrimSpace(newCfg.RemoteManagement.PanelGitHubRepository)
-	if oldPanelRepo != newPanelRepo {
-		changes = append(changes, fmt.Sprintf("remote-management.panel-github-repository: %s -> %s", formatURL(oldPanelRepo), formatURL(newPanelRepo)))
-	}
-	oldBaseURL := strings.TrimSpace(oldCfg.RemoteManagement.BaseURL)
-	newBaseURL := strings.TrimSpace(newCfg.RemoteManagement.BaseURL)
-	if oldBaseURL != newBaseURL {
-		changes = append(changes, fmt.Sprintf("remote-management.base-url: %s -> %s", formatURL(oldBaseURL), formatURL(newBaseURL)))
-	}
-	if oldCfg.RemoteManagement.SecretKey != newCfg.RemoteManagement.SecretKey {
-		switch {
-		case oldCfg.RemoteManagement.SecretKey == "" && newCfg.RemoteManagement.SecretKey != "":
-			changes = append(changes, "remote-management.secret-key: created")
-		case oldCfg.RemoteManagement.SecretKey != "" && newCfg.RemoteManagement.SecretKey == "":
-			changes = append(changes, "remote-management.secret-key: deleted")
-		default:
-			changes = append(changes, "remote-management.secret-key: updated")
-		}
-	}
+	changes = appendRemoteManagementChanges(changes, oldCfg.RemoteManagement, newCfg.RemoteManagement)
 
 	// OpenAI compatibility providers (summarized)
 	if compat := DiffOpenAICompatibility(oldCfg.OpenAICompatibility, newCfg.OpenAICompatibility); len(compat) > 0 {
@@ -950,6 +921,43 @@ func appendClaudeCloakDefaultChanges(changes []string, oldCloak, newCloak config
 	}
 	if oldCloak.CallerSystemAsReminder != newCloak.CallerSystemAsReminder {
 		changes = append(changes, fmt.Sprintf("claude.cloak.caller-system-as-reminder: %t -> %t", oldCloak.CallerSystemAsReminder, newCloak.CallerSystemAsReminder))
+	}
+	return changes
+}
+
+// appendRemoteManagementChanges describes remote-management changes and never prints the key.
+func appendRemoteManagementChanges(changes []string, oldRM, newRM config.RemoteManagement) []string {
+	if oldRM.AllowRemote != newRM.AllowRemote {
+		changes = append(changes, fmt.Sprintf("remote-management.allow-remote: %t -> %t", oldRM.AllowRemote, newRM.AllowRemote))
+	}
+	if oldRM.DisableControlPanel != newRM.DisableControlPanel {
+		changes = append(changes, fmt.Sprintf("remote-management.disable-control-panel: %t -> %t", oldRM.DisableControlPanel, newRM.DisableControlPanel))
+	}
+	if oldRM.DisableAutoUpdatePanel != newRM.DisableAutoUpdatePanel {
+		changes = append(changes, fmt.Sprintf("remote-management.disable-auto-update-panel: %t -> %t", oldRM.DisableAutoUpdatePanel, newRM.DisableAutoUpdatePanel))
+	}
+	if oldRM.PanelSHA256 != newRM.PanelSHA256 {
+		changes = append(changes, fmt.Sprintf("remote-management.panel-sha256: %q -> %q", oldRM.PanelSHA256, newRM.PanelSHA256))
+	}
+	oldPanelRepo := strings.TrimSpace(oldRM.PanelGitHubRepository)
+	newPanelRepo := strings.TrimSpace(newRM.PanelGitHubRepository)
+	if oldPanelRepo != newPanelRepo {
+		changes = append(changes, fmt.Sprintf("remote-management.panel-github-repository: %s -> %s", formatURL(oldPanelRepo), formatURL(newPanelRepo)))
+	}
+	oldBaseURL := strings.TrimSpace(oldRM.BaseURL)
+	newBaseURL := strings.TrimSpace(newRM.BaseURL)
+	if oldBaseURL != newBaseURL {
+		changes = append(changes, fmt.Sprintf("remote-management.base-url: %s -> %s", formatURL(oldBaseURL), formatURL(newBaseURL)))
+	}
+	if oldRM.SecretKey != newRM.SecretKey {
+		switch {
+		case oldRM.SecretKey == "" && newRM.SecretKey != "":
+			changes = append(changes, "remote-management.secret-key: created")
+		case oldRM.SecretKey != "" && newRM.SecretKey == "":
+			changes = append(changes, "remote-management.secret-key: deleted")
+		default:
+			changes = append(changes, "remote-management.secret-key: updated")
+		}
 	}
 	return changes
 }

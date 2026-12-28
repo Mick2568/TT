@@ -323,6 +323,17 @@ func (s *Server) serveManagementControlPanel(c *gin.Context) {
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
+	if pin := cfg.RemoteManagement.PanelSHA256; pin != "" {
+		data, err := managementasset.ReadPinnedManagementHTML(filePath, pin)
+		if err != nil {
+			log.WithError(err).Warn("management control panel blocked by panel-sha256")
+			c.AbortWithStatus(http.StatusNotFound)
+			return
+		}
+		c.Header("Cache-Control", "no-store")
+		c.Data(http.StatusOK, "text/html; charset=utf-8", data)
+		return
+	}
 
 	if _, err := os.Stat(filePath); err != nil {
 		if os.IsNotExist(err) {
