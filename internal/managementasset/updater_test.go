@@ -118,6 +118,14 @@ func TestAutoUpdateSkipReason(t *testing.T) {
 			wantSkip:   true,
 		},
 		{
+			name: "panel pinned",
+			cfg: &config.Config{
+				RemoteManagement: config.RemoteManagement{PanelSHA256: "abc"},
+			},
+			wantReason: "panel-sha256 is set",
+			wantSkip:   true,
+		},
+		{
 			name:       "enabled",
 			cfg:        &config.Config{},
 			wantReason: "",

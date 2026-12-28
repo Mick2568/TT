@@ -118,6 +118,9 @@ func autoUpdateSkipReason(cfg *config.Config) (string, bool) {
 	if cfg.RemoteManagement.DisableAutoUpdatePanel {
 		return "disable-auto-update-panel is enabled", true
 	}
+	if cfg.RemoteManagement.PanelSHA256 != "" {
+		return "panel-sha256 is set", true
+	}
 	return "", false
 }
 
@@ -185,6 +188,19 @@ func FilePath(configFilePath string) string {
 		return ""
 	}
 	return filepath.Join(dir, ManagementFileName)
+}
+
+// ReadPinnedManagementHTML returns the local management panel only when it matches the approved SHA-256 digest.
+func ReadPinnedManagementHTML(path string, approved string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(data)
+	if actual := hex.EncodeToString(sum[:]); actual != parseDigest(approved) {
+		return nil, fmt.Errorf("management panel digest %s is not the approved one", actual)
+	}
+	return data, nil
 }
 
 // EnsureLatestManagementHTML checks the latest management.html asset and updates the local copy when needed.
