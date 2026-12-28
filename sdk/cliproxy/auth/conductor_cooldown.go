@@ -6251,7 +6251,7 @@ func isMissingModelPhrase(value string) bool {
 
 // modelSubject matches a provider message whose subject is the model itself. It is
 // anchored, because the rest of the message may repeat what the customer sent.
-var modelSubject = regexp.MustCompile("(?i)^(?:the )?(?:requested )?(?:['\"`][^'\"`]+['\"`] )?models?\\b")
+var modelSubject = regexp.MustCompile("(?i)^(?:the )?(?:requested )?(?:(?:publisher|unknown|no such|invalid) )?(?:['\"`][^'\"`]+['\"`] )?(?:models?|model_not_found)\\b")
 
 // isMissingResourceError reports a structured 404 about something the customer
 // referred to, such as a file. A bare "Not Found" comes from a router and says

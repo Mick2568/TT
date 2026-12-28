@@ -145,16 +145,21 @@ func TestProviderModelErrorsStillSuspendTheModel(t *testing.T) {
 		status   int
 		body     string
 	}{
-		"claude 404":              {"claude", 404, `{"type":"error","error":{"type":"not_found_error","message":"model: MODEL"}}`},
-		"antigravity 404":         {"antigravity", 404, `{"error":{"code":404,"status":"NOT_FOUND","message":"models/MODEL is not found for API version v1beta, or is not supported for generateContent."}}`},
-		"codex 404":               {"codex", 404, "{\"error\":{\"type\":\"invalid_request_error\",\"code\":\"model_not_found\",\"message\":\"The model `MODEL` does not exist or you do not have access to it.\"}}"},
-		"codex 400 not found":     {"codex", 400, `{"error":{"type":"invalid_request_error","code":"model_not_found","message":"x"}}`},
-		"codex 400 not supported": {"codex", 400, `{"error":{"type":"invalid_request_error","code":"model_not_supported","param":"model","message":"The requested model is not supported."}}`},
-		"codex 400 param":         {"codex", 400, `{"error":{"type":"invalid_request_error","code":null,"param":"model","message":"The requested model is not supported."}}`},
-		"codex 404 quoted model":  {"codex", 404, `{"detail":"The 'MODEL' model does not exist"}`},
-		"codex 404 typed model":   {"codex", 404, "{\"error\":{\"type\":\"not_found_error\",\"code\":null,\"message\":\"The model `MODEL` does not exist\"}}"},
-		"claude 404 router":       {"claude", 404, `{"detail":"Not Found"}`},
-		"claude 403 challenge":    {"claude", 403, `<html><head><title>Just a moment...</title></head><body><script src="/cdn-cgi/challenge-platform/h/b"></script></body></html>`},
+		"claude 404":                      {"claude", 404, `{"type":"error","error":{"type":"not_found_error","message":"model: MODEL"}}`},
+		"antigravity 404":                 {"antigravity", 404, `{"error":{"code":404,"status":"NOT_FOUND","message":"models/MODEL is not found for API version v1beta, or is not supported for generateContent."}}`},
+		"codex 404":                       {"codex", 404, "{\"error\":{\"type\":\"invalid_request_error\",\"code\":\"model_not_found\",\"message\":\"The model `MODEL` does not exist or you do not have access to it.\"}}"},
+		"codex 400 not found":             {"codex", 400, `{"error":{"type":"invalid_request_error","code":"model_not_found","message":"x"}}`},
+		"codex 400 not supported":         {"codex", 400, `{"error":{"type":"invalid_request_error","code":"model_not_supported","param":"model","message":"The requested model is not supported."}}`},
+		"codex 400 param":                 {"codex", 400, `{"error":{"type":"invalid_request_error","code":null,"param":"model","message":"The requested model is not supported."}}`},
+		"codex 404 quoted model":          {"codex", 404, `{"detail":"The 'MODEL' model does not exist"}`},
+		"codex 404 typed model":           {"codex", 404, "{\"error\":{\"type\":\"not_found_error\",\"code\":null,\"message\":\"The model `MODEL` does not exist\"}}"},
+		"claude 404 unknown model":        {"claude", 404, `{"type":"error","error":{"type":"not_found_error","message":"Unknown model: MODEL"}}`},
+		"claude 404 no such model":        {"claude", 404, `{"type":"error","error":{"type":"not_found_error","message":"No such model: MODEL"}}`},
+		"codex 404 invalid model":         {"codex", 404, `{"error":{"type":"not_found_error","message":"Invalid model: MODEL"}}`},
+		"codex 404 identifier":            {"codex", 404, `{"detail":"model_not_found: MODEL"}`},
+		"antigravity 404 publisher model": {"antigravity", 404, "{\"error\":{\"code\":404,\"status\":\"NOT_FOUND\",\"message\":\"Publisher Model `projects/p/models/MODEL` was not found or your project does not have access to it.\"}}"},
+		"claude 404 router":               {"claude", 404, `{"detail":"Not Found"}`},
+		"claude 403 challenge":            {"claude", 403, `<html><head><title>Just a moment...</title></head><body><script src="/cdn-cgi/challenge-platform/h/b"></script></body></html>`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			probe := newCredentialProbe(t, test.provider, fakeProviderServer(t, test.status, func(string) string { return test.body }))
