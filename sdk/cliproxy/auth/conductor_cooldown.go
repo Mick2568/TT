@@ -6124,19 +6124,14 @@ func containsStructuredModelNotFound(value any, requestedModel string) bool {
 					exactModelReference = exactModelReference || isExactRequestedModelReference(text, requestedModel)
 				}
 			}
-			switch item.(type) {
-			case map[string]any, []any:
-				if containsStructuredModelNotFound(item, requestedModel) {
-					return true
-				}
+			// "input" repeats what the customer sent (FastAPI validation errors).
+			if key != "input" && containsStructuredModelNotFound(item, requestedModel) {
+				return true
 			}
 		}
 		return notFoundType && exactModelReference
 	case []any:
 		for _, item := range typed {
-			if text, isString := item.(string); isString && isExplicitModelNotFoundMessage(text, requestedModel) {
-				return true
-			}
 			if containsStructuredModelNotFound(item, requestedModel) {
 				return true
 			}
@@ -6254,6 +6249,29 @@ func isMissingModelPhrase(value string) bool {
 	}
 }
 
+// modelSubject matches a provider message whose subject is the model itself. It is
+// anchored, because the rest of the message may repeat what the customer sent.
+var modelSubject = regexp.MustCompile("(?i)^(?:the )?(?:requested )?(?:['\"`][^'\"`]+['\"`] )?models?\\b")
+
+// isMissingResourceError reports a structured 404 about something the customer
+// referred to, such as a file. A bare "Not Found" comes from a router and says
+// nothing about the request, so it keeps its previous meaning.
+func isMissingResourceError(err error) bool {
+	if statusCodeFromError(err) != http.StatusNotFound {
+		return false
+	}
+	body := providerAnswer(extractErrorBody(err))
+	message := ojson.Get(body, "detail")
+	for _, path := range []string{"error.type", "error.status", "error.code"} {
+		if isNotFoundErrorIdentifier(ojson.Get(body, path).String()) {
+			message = ojson.Get(body, "error.message")
+			break
+		}
+	}
+	text := strings.TrimSpace(message.String())
+	return message.Type == ojson.String && text != "" && !strings.EqualFold(strings.Trim(text, ". "), "not found") && !modelSubject.MatchString(text)
+}
+
 // isRequestInvalidError returns true if the error represents a client request
 // error that should neither rotate nor penalize credentials. Model-support
 // errors remain eligible for alternate routing and keep their model-level state.
@@ -6286,6 +6304,9 @@ func isRequestInvalidError(err error) bool {
 	}
 	if isModelSupportError(err) {
 		return false
+	}
+	if isMissingResourceError(err) {
+		return true
 	}
 	status := statusCodeFromError(err)
 	if clienterror.IsRequestFault(status, err) {
