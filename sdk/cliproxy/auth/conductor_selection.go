@@ -1180,12 +1180,7 @@ func (m *Manager) availableAuthsForRouteModelForRequest(ctx context.Context, aut
 			if terminalCause == nil {
 				terminalCause = lastCandidateErr
 			}
-			return nil, NewTerminalAuthError(&Error{
-				Code:       "auth_unavailable",
-				Message:    "no auth available",
-				Retryable:  false,
-				HTTPStatus: http.StatusServiceUnavailable,
-			}, terminalCause)
+			return nil, newUnauthorizedPoolError(blockingReasons.loginRejected == len(auths), terminalCause)
 		}
 		return nil, newCandidatesUnavailableError(len(auths), earliest, now, lastCandidateErr, blockingReasons)
 	}

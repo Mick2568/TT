@@ -262,7 +262,7 @@ func (o *CodexAuth) refreshTokensSingleFlight(ctx context.Context, refreshToken 
 
 	if resp.StatusCode != http.StatusOK {
 		errResponse := fmt.Errorf("token refresh failed with status %d: %s", resp.StatusCode, string(body))
-		if isNonRetryableRefreshErr(errResponse) {
+		if !isTransientRefreshStatus(resp.StatusCode) && isNonRetryableRefreshErr(errResponse) {
 			return nil, errResponse
 		}
 		return nil, &RefreshOutcomeUnknownError{Stage: "response-status", Cause: errResponse}
@@ -371,6 +371,12 @@ func (o *CodexAuth) RefreshTokensWithRetry(ctx context.Context, refreshToken str
 	}
 
 	return nil, fmt.Errorf("token refresh failed after %d attempts: %w", maxRetries, lastErr)
+}
+
+// isTransientRefreshStatus keeps an overload from counting as a refused login
+// only because its body mentions an OAuth error name.
+func isTransientRefreshStatus(status int) bool {
+	return status == http.StatusTooManyRequests || status >= http.StatusInternalServerError
 }
 
 func isNonRetryableRefreshErr(err error) bool {

@@ -4928,20 +4928,35 @@ func HasUnauthorizedAuthFailure(auth *Auth) bool {
 }
 
 // isLoginRejected reports whether only a new login can make the credential
-// usable. It includes logins still retrying in the background because the
-// provider answered a refresh with a generic invalid_grant. Transport failures,
-// overloads and cooldowns never qualify, nor does a still usable access token.
+// usable: the provider explicitly refused to renew it, or still answers 401
+// after a renewal. Transport failures, overloads, unknown refresh outcomes and
+// cooldowns never qualify, nor does a still usable access token.
 // Codex refresh errors may belong to the login partition a request does not use,
-// so Codex only qualifies through its own terminal state.
+// so a refused Codex refresh only qualifies through its own terminal state.
 func isLoginRejected(auth *Auth, now time.Time) bool {
 	if hasUnauthorizedAuthFailure(auth) {
-		return true
+		return auth.RefreshError == nil || isRefusedRefresh(auth.RefreshError)
 	}
-	if auth == nil || auth.Disabled || auth.Status == StatusDisabled ||
-		strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") || !isInvalidGrantResultError(auth.RefreshError) {
+	if auth == nil || auth.Disabled || auth.Status == StatusDisabled {
 		return false
 	}
-	return !auth.HasValidAccessToken(now) || hasRejectedActiveAccessToken(auth)
+	rejected := hasRejectedActiveAccessToken(auth)
+	if rejected && auth.RefreshError == nil && auth.reissuedAccessToken == authAccessToken(auth) {
+		return statusCodeFromResult(auth.LastError) == http.StatusUnauthorized
+	}
+	return !strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") && isRefusedRefresh(auth.RefreshError) &&
+		(rejected || !auth.HasValidAccessToken(now))
+}
+
+// isRefusedRefresh reports whether a recorded refresh error is the provider's
+// explicit refusal. The status decides, so an overload that merely mentions
+// invalid_grant is not a refusal.
+func isRefusedRefresh(err *Error) bool {
+	status := statusCodeFromResult(err)
+	if status != http.StatusBadRequest && status != http.StatusUnauthorized {
+		return false
+	}
+	return err.Code != "refresh_outcome_unknown" && err.Code != "refresh_failed"
 }
 
 func hasDisabledInvalidGrantFailure(auth *Auth) bool {

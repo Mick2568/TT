@@ -1052,6 +1052,7 @@ func applyPreservedRejectedTokens(existing, updated *Auth, isRefresh bool) {
 	}
 	if shouldPreserveRejectedAccessToken(existing, updated, isRefresh) {
 		updated.RejectedAccessToken = existing.RejectedAccessToken
+		updated.reissuedAccessToken = existing.reissuedAccessToken
 	} else if IsCodexUseSIWC(updated) && updated.RejectedSIWCAccessToken != "" {
 		updated.RejectedAccessToken = updated.RejectedSIWCAccessToken
 	} else {
@@ -1875,6 +1876,7 @@ func (m *Manager) refreshAfterUnauthorizedForRequest(ctx context.Context, auth *
 		return auth, false, nil
 	}
 	log.Debugf("unauthorized response for %s (%s), refreshing credentials before fallback", auth.Provider, auth.ID)
+	m.setReissuedAccessToken(auth.ID, "")
 	refreshed, errRefresh := m.refreshAuthForRequest(ctx, auth.ID, failedToken)
 	if isAntigravityProvider(auth.Provider) && isAntigravityRevokedGrantError(errRefresh) {
 		allowAntigravityUnboundFailoverOnRevokedGrant(ctx)
@@ -1892,7 +1894,17 @@ func (m *Manager) refreshAfterUnauthorizedForRequest(ctx context.Context, auth *
 	if errOwnership := verifyPreparedAntigravityCredential(ctx, auth.Provider, auth, refreshed); errOwnership != nil {
 		return auth, false, errOwnership
 	}
+	m.setReissuedAccessToken(auth.ID, authAccessTokenForRequest(ctx, refreshed, clientHeaders...))
 	return refreshed, true, nil
+}
+
+func (m *Manager) setReissuedAccessToken(id, token string) {
+	defer m.lockAuthMutation(id)()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if current := m.auths[id]; current != nil {
+		current.reissuedAccessToken = token
+	}
 }
 
 func invalidGrantBackoffDuration(failures int) time.Duration {

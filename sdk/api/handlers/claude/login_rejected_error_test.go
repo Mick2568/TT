@@ -12,6 +12,7 @@ import (
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
+	codexauth "github.com/router-for-me/CLIProxyAPI/v8/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers/claude"
@@ -24,21 +25,34 @@ import (
 const loginRejectedCode = "upstream_authentication_required"
 
 type loginExecutor struct {
-	provider string
-	calls    int
+	provider  string
+	calls     int
+	inference error
+	refresh   func(*coreauth.Auth) (*coreauth.Auth, error)
+	refreshes int
 }
 
 func (e *loginExecutor) Identifier() string { return e.provider }
 func (e *loginExecutor) Execute(context.Context, *coreauth.Auth, coreexecutor.Request, coreexecutor.Options) (coreexecutor.Response, error) {
 	e.calls++
-	return coreexecutor.Response{}, errors.New("must not be reached")
+	return coreexecutor.Response{}, e.inferenceError()
 }
 func (e *loginExecutor) ExecuteStream(context.Context, *coreauth.Auth, coreexecutor.Request, coreexecutor.Options) (*coreexecutor.StreamResult, error) {
 	e.calls++
-	return nil, errors.New("must not be reached")
+	return nil, e.inferenceError()
+}
+func (e *loginExecutor) inferenceError() error {
+	if e.inference == nil {
+		return errors.New("must not be reached")
+	}
+	return e.inference
 }
 func (e *loginExecutor) Refresh(_ context.Context, auth *coreauth.Auth) (*coreauth.Auth, error) {
-	return auth, nil
+	e.refreshes++
+	if e.refresh == nil {
+		return auth, nil
+	}
+	return e.refresh(auth.Clone())
 }
 func (e *loginExecutor) CountTokens(context.Context, *coreauth.Auth, coreexecutor.Request, coreexecutor.Options) (coreexecutor.Response, error) {
 	return coreexecutor.Response{}, errors.New("unused")
@@ -82,16 +96,15 @@ func askEveryInterface(t *testing.T, provider string, auths ...*coreauth.Auth) m
 	t.Helper()
 	replies := make(map[string]loginReply)
 	for name, selector := range map[string]coreauth.Selector{"scheduler": &coreauth.RoundRobinSelector{}, "legacy": coreauth.NewSessionAffinitySelector(&coreauth.RoundRobinSelector{})} {
-		askWithSelector(t, replies, name, selector, provider, auths...)
+		askWithSelector(t, replies, name, selector, &loginExecutor{provider: provider}, auths...)
 	}
 	return replies
 }
 
-func askWithSelector(t *testing.T, replies map[string]loginReply, label string, selector coreauth.Selector, provider string, auths ...*coreauth.Auth) {
+func askWithSelector(t *testing.T, replies map[string]loginReply, label string, selector coreauth.Selector, executor *loginExecutor, auths ...*coreauth.Auth) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	model := "login-rejected-" + strings.ReplaceAll(t.Name(), "/", "-")
-	executor := &loginExecutor{provider: provider}
 	manager := coreauth.NewManager(nil, selector, nil)
 	manager.RegisterExecutor(executor)
 	t.Cleanup(manager.StopAutoRefresh)
@@ -99,7 +112,7 @@ func askWithSelector(t *testing.T, replies map[string]loginReply, label string, 
 		if _, errRegister := manager.Register(context.Background(), auth.Clone()); errRegister != nil {
 			t.Fatal(errRegister)
 		}
-		registry.GetGlobalRegistry().RegisterClient(auth.ID, provider, []*registry.ModelInfo{{ID: model}})
+		registry.GetGlobalRegistry().RegisterClient(auth.ID, executor.provider, []*registry.ModelInfo{{ID: model}})
 		t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(auth.ID) })
 	}
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
@@ -108,11 +121,12 @@ func askWithSelector(t *testing.T, replies map[string]loginReply, label string, 
 	router.POST("/v1/chat/completions", openai.NewOpenAIAPIHandler(base).ChatCompletions)
 	router.POST("/v1/responses", openai.NewOpenAIResponsesAPIHandler(base).Responses)
 
-	for path, codePath := range map[string]string{
-		"/v1/messages":         "error.details.error_code",
-		"/v1/chat/completions": "error.code",
-		"/v1/responses":        "error.code",
-	} {
+	if executor.inference != nil {
+		// The first answer decides what later requests see.
+		body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"hi"}]}`, model)
+		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body)))
+	}
+	for _, path := range []string{"/v1/messages", "/v1/chat/completions", "/v1/responses"} {
 		for _, stream := range []bool{false, true} {
 			body := fmt.Sprintf(`{"model":%q,"max_tokens":8,"stream":%t,"input":"hi","messages":[{"role":"user","content":"hi"}]}`, model, stream)
 			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
@@ -123,7 +137,7 @@ func askWithSelector(t *testing.T, replies map[string]loginReply, label string, 
 			raw := recorder.Body.Bytes()
 			replies[fmt.Sprintf("%s %s stream=%t", label, path, stream)] = loginReply{
 				status:  recorder.Code,
-				code:    ojson.GetBytesNoCopy(raw, codePath).String(),
+				code:    ojson.GetBytesNoCopy(raw, "error.code").String(),
 				message: ojson.GetBytesNoCopy(raw, "error.message").String(),
 				calls:   executor.calls,
 			}
@@ -212,6 +226,76 @@ func TestOtherUnavailableLoginsAreNotReportedAsRejected(t *testing.T) {
 			})
 		}
 	}
+}
+
+func liveLogin(id, provider string) *coreauth.Auth {
+	auth := expiredLogin(id, provider)
+	auth.Metadata["access_token"] = "live-access"
+	auth.Metadata["expired"] = time.Now().Add(time.Hour).Format(time.RFC3339)
+	return auth
+}
+
+func refreshFails(status int, body string) func(*coreauth.Auth) (*coreauth.Auth, error) {
+	return refreshReturns(&coreauth.Error{HTTPStatus: status, Message: fmt.Sprintf("token refresh failed with status %d: %s", status, body)})
+}
+
+func refreshReturns(err error) func(*coreauth.Auth) (*coreauth.Auth, error) {
+	return func(*coreauth.Auth) (*coreauth.Auth, error) { return nil, err }
+}
+
+func refreshSucceeds(auth *coreauth.Auth) (*coreauth.Auth, error) {
+	auth.Metadata["access_token"] = fmt.Sprintf("renewed-%d", time.Now().UnixNano())
+	return auth, nil
+}
+
+// Runs the real order of events: an inference answer, the refresh it triggers,
+// then what every interface reports for the next requests.
+func TestLoginStateAfterInferenceFailure(t *testing.T) {
+	unauthorized := &coreauth.Error{HTTPStatus: http.StatusUnauthorized, Message: "fake e401"}
+	overloaded := `{"error":"temporarily_unavailable","error_description":"invalid_grant (401) refresh token expired"}`
+	for name, test := range map[string]struct {
+		inference error
+		refresh   func(*coreauth.Auth) (*coreauth.Auth, error)
+		rejected  bool
+	}{
+		"refresh refused":           {unauthorized, refreshFails(400, `{"error":"invalid_grant","error_description":"x"}`), true},
+		"refresh unauthorized":      {unauthorized, refreshFails(401, `{"error":"invalid_client"}`), true},
+		"still 401 after a refresh": {unauthorized, refreshSucceeds, true},
+		"refresh 500":               {unauthorized, refreshFails(500, overloaded), false},
+		"refresh 503":               {unauthorized, refreshFails(503, overloaded), false},
+		"refresh 429":               {unauthorized, refreshFails(429, overloaded), false},
+		"refresh transport failure": {unauthorized, refreshReturns(errors.New("token refresh request failed: dial tcp: i/o timeout")), false},
+		"refresh canceled":          {unauthorized, refreshReturns(context.Canceled), false},
+		"refresh outcome unknown":   {unauthorized, refreshReturns(&codexauth.RefreshOutcomeUnknownError{Stage: "response-status"}), false},
+		"customer text with a working refresh": {
+			customerError("invalid_grant unauthorized (401) status 401 refresh_token_reused upstream_authentication_required"), refreshSucceeds, false},
+		"customer text while the refresh is overloaded": {
+			customerError("invalid_grant unauthorized (401) status 401"), refreshFails(503, overloaded), false},
+		"customer text while the refresh outcome is unknown": {
+			customerError("Invalid value: (401)"), refreshReturns(&codexauth.RefreshOutcomeUnknownError{Stage: "transport"}), false},
+	} {
+		for _, provider := range []string{"claude", "antigravity", "codex"} {
+			t.Run(provider+"/"+name, func(t *testing.T) {
+				replies := make(map[string]loginReply)
+				for label, selector := range map[string]coreauth.Selector{"scheduler": &coreauth.RoundRobinSelector{}, "legacy": coreauth.NewSessionAffinitySelector(&coreauth.RoundRobinSelector{})} {
+					executor := &loginExecutor{provider: provider, inference: test.inference, refresh: test.refresh}
+					askWithSelector(t, replies, label, selector, executor, liveLogin("live-"+provider, provider))
+					if test.inference == error(unauthorized) && executor.refreshes != 1 {
+						t.Errorf("%s refreshes = %d, want 1", label, executor.refreshes)
+					}
+				}
+				for request, got := range replies {
+					if (got.code == loginRejectedCode) != test.rejected {
+						t.Errorf("%s = %+v, rejected want %t", request, got, test.rejected)
+					}
+				}
+			})
+		}
+	}
+}
+
+func customerError(text string) error {
+	return &coreauth.Error{HTTPStatus: http.StatusBadRequest, Message: fmt.Sprintf(`{"error":{"type":"invalid_request_error","message":%q}}`, text)}
 }
 
 func coolingLogin(id, provider string) *coreauth.Auth {

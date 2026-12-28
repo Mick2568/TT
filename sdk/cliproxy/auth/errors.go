@@ -645,6 +645,17 @@ func newCandidatesUnavailableError(total int, next, now time.Time, cause error, 
 	return NewTerminalAuthError(base, cause)
 }
 
+// newUnauthorizedPoolError reports a pool in which every candidate stopped on a
+// 401. It is terminal only when each login was explicitly refused: an unknown
+// refresh outcome stops a login too, but does not prove that it was refused.
+func newUnauthorizedPoolError(refused bool, cause error) error {
+	base := &Error{Code: "auth_unavailable", Message: "no auth available", HTTPStatus: http.StatusServiceUnavailable}
+	if refused {
+		return NewTerminalAuthError(base, cause)
+	}
+	return WithCause(base, cause)
+}
+
 func newAuthUnavailableError(next, now time.Time) error {
 	return newAuthUnavailableErrorWithCauseAndSummary(next, now, nil, "")
 }
