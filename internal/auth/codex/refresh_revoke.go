@@ -28,13 +28,14 @@ type refreshJournalEntry struct {
 // to the credentials in authFileData with a revocation marker and removes
 // leftover receipt temp files. Receipts of an earlier sign-in are not linked to
 // the current tokens, so those naming the same email and account ID are revoked
-// too. SIWC receipts carry no identity and are only found through their chain.
-// Malformed, non-codex files and files without refresh tokens are ignored.
+// too. SIWC receipts carry no identity and are only found through their chain,
+// so receipts from before a SIWC rebind stay behind.
+// Files that are not Codex logins are ignored.
 func RevokeRefreshReceipts(dir string, authFileData []byte) error {
-	seeds := codexRefreshSeeds(authFileData)
-	if len(seeds) == 0 {
+	if !IsLoginFile(authFileData) {
 		return nil
 	}
+	seeds := codexRefreshSeeds(authFileData)
 	refreshJournalFileMu.Lock()
 	defer refreshJournalFileMu.Unlock()
 	entries, errScan := scanRefreshJournalEntries(dir)
@@ -80,14 +81,13 @@ func refreshCredentialOwner(credential ojson.Result) string {
 	return email + "\x00" + accountID
 }
 
+// IsLoginFile reports whether data is a Codex login file.
+func IsLoginFile(data []byte) bool {
+	return ojson.ValidBytes(data) && strings.EqualFold(strings.TrimSpace(ojson.GetBytes(data, "type").String()), "codex")
+}
+
 func codexRefreshSeeds(data []byte) map[string][]string {
-	if !ojson.ValidBytes(data) {
-		return nil
-	}
 	doc := ojson.ParseBytes(data)
-	if !doc.IsObject() || !strings.EqualFold(strings.TrimSpace(doc.Get("type").String()), "codex") {
-		return nil
-	}
 	groups := make(map[string][]string)
 	addSeed := func(clientID, token string) {
 		clientID = strings.TrimSpace(clientID)

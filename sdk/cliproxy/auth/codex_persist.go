@@ -33,7 +33,7 @@ func IsCodexAuthRecord(auth *Auth) bool {
 // read-before-write merging, and scoped refresh patches when present.
 // It returns handled=false when auth is not a Codex credential record.
 func PersistCodexAuthFile(ctx context.Context, path string, auth *Auth) (bool, error) {
-	handled, err := StageCodexAuthFile(ctx, path, auth)
+	handled, err := stageCodexAuthFile(ctx, path, auth, false)
 	if handled && err == nil {
 		auth.CommitCodexRefresh()
 	}
@@ -65,6 +65,12 @@ func decodeCodexAuthFile(data []byte) (map[string]any, error) {
 // StageCodexAuthFile writes a local mirror without acknowledging a pending
 // rotation. Remote stores must call CommitCodexRefresh after committing it.
 func StageCodexAuthFile(ctx context.Context, path string, auth *Auth) (bool, error) {
+	return stageCodexAuthFile(ctx, path, auth, true)
+}
+
+// stageCodexAuthFile keeps a login file that was deleted while its refresh was
+// running deleted, unless recreateMissing is set for stores with a remote copy.
+func stageCodexAuthFile(ctx context.Context, path string, auth *Auth, recreateMissing bool) (bool, error) {
 	if !IsCodexAuthRecord(auth) {
 		return false, nil
 	}
@@ -79,6 +85,9 @@ func StageCodexAuthFile(ctx context.Context, path string, auth *Auth) (bool, err
 			existing, errRead := os.ReadFile(path)
 			if errRead != nil {
 				if os.IsNotExist(errRead) {
+					if !recreateMissing && !HasAuthCreationIntent(ctx) && auth.CodexRefreshPatch.FromDisk() {
+						return nil
+					}
 					if auth.Metadata == nil {
 						auth.Metadata = make(map[string]any)
 					}

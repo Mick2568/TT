@@ -152,7 +152,7 @@ func (h *Handler) DeleteAuthFile(c *gin.Context) {
 	if all := c.Query("all"); all == "true" || all == "1" || all == "*" {
 		deleted, errDelete := h.deleteAllAuthFiles(ctx)
 		if errDelete != nil {
-			c.JSON(500, gin.H{"error": errDelete.Error()})
+			c.JSON(500, gin.H{"error": errDelete.Error(), "deleted": deleted})
 			return
 		}
 		c.JSON(200, gin.H{"status": "ok", "deleted": deleted})
@@ -207,6 +207,7 @@ func (h *Handler) deleteAllAuthFiles(ctx context.Context) (int, error) {
 	}
 	v8Mode := isV8AuthFileMutation(ctx)
 	deleted := 0
+	var failures []error
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
@@ -228,11 +229,10 @@ func (h *Handler) deleteAllAuthFiles(ctx context.Context) (int, error) {
 			}
 			release := h.beginSIWCFileMutation(ctx, full)
 			defer release()
-			if errRevoke := h.revokeCodexRefreshReceipts(full); errRevoke != nil {
-				return errRevoke
-			}
-			if errRemove := os.Remove(full); errRemove != nil {
+			if errRemove := h.removeAuthFile(full); errors.Is(errRemove, os.ErrNotExist) {
 				return nil
+			} else if errRemove != nil {
+				return errRemove
 			}
 			if errDel := h.deleteTokenRecord(ctx, full); errDel != nil {
 				return errDel
@@ -246,10 +246,10 @@ func (h *Handler) deleteAllAuthFiles(ctx context.Context) (int, error) {
 			return nil
 		}()
 		if errDelete != nil {
-			return deleted, errDelete
+			failures = append(failures, fmt.Errorf("%s: %w", name, errDelete))
 		}
 	}
-	return deleted, nil
+	return deleted, errors.Join(failures...)
 }
 
 func (h *Handler) multipartAuthFileHeaders(c *gin.Context) ([]*multipart.FileHeader, error) {
@@ -566,11 +566,8 @@ func (h *Handler) deleteAuthFileByName(ctx context.Context, name string) (string
 	}
 	release := h.beginSIWCFileMutation(ctx, targetPath)
 	defer release()
-	if errRevoke := h.revokeCodexRefreshReceipts(targetPath); errRevoke != nil {
-		return filepath.Base(name), http.StatusInternalServerError, errRevoke
-	}
-	if errRemove := os.Remove(targetPath); errRemove != nil {
-		if os.IsNotExist(errRemove) {
+	if errRemove := h.removeAuthFile(targetPath); errRemove != nil {
+		if errors.Is(errRemove, os.ErrNotExist) {
 			return filepath.Base(name), http.StatusNotFound, errAuthFileNotFound
 		}
 		return filepath.Base(name), http.StatusInternalServerError, fmt.Errorf("failed to remove file: %w", errRemove)
@@ -586,15 +583,31 @@ func (h *Handler) deleteAuthFileByName(ctx context.Context, name string) (string
 	return filepath.Base(name), http.StatusOK, nil
 }
 
-// revokeCodexRefreshReceipts cleans file-journal credential copies before the
-// login file is removed. Unreadable or non-codex files keep their original
-// deletion behavior. Revoking an in-progress claim before the file removal
-// fails can force a re-login, which is acceptable because no credential copy
-// remains usable.
+// removeAuthFile deletes a login file. A Codex file is deleted under its
+// credential lock, after the copies its refreshes left behind are revoked: a
+// running refresh finishes first and its result is revoked too, and one still
+// waiting for the lock finds no file to refresh. If the removal fails after the
+// revocation, the account needs a new login, but no copy stays usable.
+func (h *Handler) removeAuthFile(path string) error {
+	data, errRead := os.ReadFile(path)
+	if errRead != nil {
+		return errRead
+	}
+	if !codex.IsLoginFile(data) {
+		return os.Remove(path)
+	}
+	return codex.WithFileLock(path, func() error {
+		if errRevoke := h.revokeCodexRefreshReceipts(path); errRevoke != nil {
+			return errRevoke
+		}
+		return os.Remove(path)
+	})
+}
+
 func (h *Handler) revokeCodexRefreshReceipts(path string) error {
 	data, errRead := os.ReadFile(path)
 	if errRead != nil {
-		return nil
+		return errRead
 	}
 	// Receipts live in the auth directory even when the login file does not.
 	dirs := []string{filepath.Dir(path)}
