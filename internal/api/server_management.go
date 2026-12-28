@@ -330,6 +330,7 @@ func (s *Server) serveManagementControlPanel(c *gin.Context) {
 			c.AbortWithStatus(http.StatusNotFound)
 			return
 		}
+		c.Header("Cache-Control", "no-store")
 		c.Data(http.StatusOK, "text/html; charset=utf-8", data)
 		return
 	}

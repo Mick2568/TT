@@ -74,6 +74,9 @@ func TestPinnedPanelServesOnlyApprovedContent(t *testing.T) {
 			if tt.status == http.StatusOK && rr.Body.String() != approved {
 				t.Fatalf("body = %q, want the approved panel", rr.Body.String())
 			}
+			if tt.status == http.StatusOK && rr.Header().Get("Cache-Control") != "no-store" {
+				t.Fatal("pinned panel must not be cached by the browser")
+			}
 			if tt.status != http.StatusOK && strings.Contains(rr.Body.String(), "panel</html>") {
 				t.Fatal("unapproved panel content was served")
 			}
