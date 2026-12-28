@@ -1425,6 +1425,13 @@ oauth:
       # skip-refresh-on-tos-violation: false # optional: when true, skip periodic background OAuth /token refresh for Antigravity
                                              # credentials suspended with 403 TOS_VIOLATION to avoid flagged accounts refreshing over shared proxy IPs
                                              # (default false preserves self-healing refresh; explicit manual force-refresh still works)
+      # disable-same-auth-retry: false # optional: when true, return short 429s, overloads and gateway errors to the client
+                                       # instead of resending the request up to three times on the same credential
+                                       # (request-retry does not control these resends)
+                                       # routing.retry.request-retry (also per credential) and antigravity-credits below can still
+                                       # send again; one upstream request per client request also needs 0 and false there,
+                                       # plus max-retry-credentials: 1 with several credentials;
+                                       # a long answer whose later segment fails is then lost instead of being resumed
       # refresh-mode: proactive                 # lazy refreshes on demand instead of in the background
       # refresh-lead: 5m                        # optional lead before token expiry
       # gzip-request-min-bytes: -1              # -1 disables compression; 0 considers every generation body
