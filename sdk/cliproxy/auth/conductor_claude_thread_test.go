@@ -203,7 +203,7 @@ func TestClaudeThreadOwnerUnavailableReturnsThreadNotFound(t *testing.T) {
 		},
 		{
 			name:         "execute/invalid_grant",
-			ownerErr:     claudeThreadStatusErr{status: http.StatusBadRequest, msg: "invalid_grant: token revoked"},
+			ownerErr:     &Error{HTTPStatus: http.StatusBadRequest, Code: "invalid_grant", Message: "token revoked"},
 			wantStatus:   http.StatusNotFound,
 			wantNotFound: true,
 		},

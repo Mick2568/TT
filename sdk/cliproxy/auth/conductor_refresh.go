@@ -2711,8 +2711,8 @@ func ApplyCredentialRefreshFailure(current *Auth, err error, now time.Time, opts
 	if opts.ActiveAccessRejected && opts.RejectedAccessToken == "" {
 		opts.RejectedAccessToken = authAccessToken(current)
 	}
-	unauthorized := isUnauthorizedError(err)
-	invalidGrant := isInvalidGrantError(err)
+	unauthorized := isUnauthorizedRefreshError(err)
+	invalidGrant := isInvalidGrantRefreshError(err)
 	if strings.EqualFold(strings.TrimSpace(current.Provider), "antigravity") {
 		unauthorized = statusCodeFromError(err) == http.StatusUnauthorized
 		invalidGrant = invalidGrant && isTerminalRefreshError(current, err)

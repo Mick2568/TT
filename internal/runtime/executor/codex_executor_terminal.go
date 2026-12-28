@@ -446,7 +446,7 @@ func codexStatusErrorClassification(statusCode int, body []byte) (code string, e
 		return "thinking_signature_invalid", "invalid_request_error", true
 	case upstreamCode == "previous_response_not_found" || strings.Contains(lower, "previous_response_not_found") || strings.Contains(lower, "previous_response_id") && strings.Contains(lower, "not found"):
 		return "previous_response_not_found", "invalid_request_error", true
-	case statusCode == http.StatusUnauthorized || upstreamType == "authentication_error" || upstreamCode == "invalid_api_key" || strings.Contains(lower, "invalid or expired token") || strings.Contains(lower, "refresh_token_reused"):
+	case statusCode == http.StatusUnauthorized || upstreamType == "authentication_error" || upstreamCode == "invalid_api_key" || upstreamCode == "refresh_token_reused" || upstreamType != "invalid_request_error" && (strings.Contains(lower, "invalid or expired token") || strings.Contains(lower, "refresh_token_reused")):
 		return "auth_unavailable", "authentication_error", true
 	default:
 		return "", "", false

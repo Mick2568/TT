@@ -4899,12 +4899,20 @@ func isTransientTransportMessage(message string) bool {
 	}
 }
 
+// isUnauthorizedError trusts only the status: an inference error repeats what
+// the customer sent, so its text proves nothing about the login.
 func isUnauthorizedError(err error) bool {
+	return err != nil && !codex.IsRefreshPreSendError(err) && statusCodeFromError(err) == http.StatusUnauthorized
+}
+
+// isUnauthorizedRefreshError also reads the text, because Codex, Kimi and xAI
+// refresh errors carry their status only there. Use it for refresh errors only.
+func isUnauthorizedRefreshError(err error) bool {
 	if err == nil || codex.IsRefreshPreSendError(err) {
 		return false
 	}
-	if statusCodeFromError(err) == http.StatusUnauthorized {
-		return true
+	if status := statusCodeFromError(err); status != 0 {
+		return status == http.StatusUnauthorized
 	}
 	raw := strings.ToLower(err.Error())
 	return strings.Contains(raw, "status 401") || strings.Contains(raw, "401 unauthorized") || strings.Contains(raw, "(401)")
@@ -5154,10 +5162,10 @@ func isTerminalRefreshError(auth *Auth, err error) bool {
 	if errors.As(err, &authErr) && authErr != nil && isTerminalRefreshGrantMessage(authErr.Code) {
 		return true
 	}
-	if isUnauthorizedError(err) || isTerminalRefreshGrantMessage(err.Error()) {
+	if isUnauthorizedRefreshError(err) || isTerminalRefreshGrantMessage(err.Error()) {
 		return true
 	}
-	if auth != nil && strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") && isInvalidGrantError(err) {
+	if auth != nil && strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") && isInvalidGrantRefreshError(err) {
 		return true
 	}
 	return false
@@ -5210,9 +5218,9 @@ func sanitizeRenewalError(auth *Auth, err error) *Error {
 	accountOnHold := isClaudeAccountOnHoldRefreshError(auth, err)
 	statusCode := statusCodeFromError(err)
 	if statusCode == 0 {
-		if isUnauthorizedError(err) {
+		if isUnauthorizedRefreshError(err) {
 			statusCode = http.StatusUnauthorized
-		} else if accountOnHold || isInvalidGrantError(err) || isTerminalRefreshGrantMessage(raw) {
+		} else if accountOnHold || isInvalidGrantRefreshError(err) || isTerminalRefreshGrantMessage(raw) {
 			statusCode = http.StatusBadRequest
 		}
 	}
@@ -5243,7 +5251,7 @@ func refreshErrorFromError(err error) *Error {
 		return nil
 	}
 	statusCode := statusCodeFromError(err)
-	if statusCode == 0 && isUnauthorizedError(err) {
+	if statusCode == 0 && isUnauthorizedRefreshError(err) {
 		statusCode = http.StatusUnauthorized
 	}
 	authErr := &Error{Message: sanitizeRenewalMessage(err.Error()), HTTPStatus: statusCode}
@@ -5485,32 +5493,52 @@ func isInvalidGrantErrorMessage(message string) bool {
 	return strings.Contains(strings.ToLower(message), "invalid_grant")
 }
 
+// isInvalidGrantError accepts only the structured OAuth error, never the words
+// inside a message that may repeat what the customer sent.
 func isInvalidGrantError(err error) bool {
-	if err == nil || codex.IsRefreshPreSendError(err) {
+	if err == nil || codex.IsRefreshPreSendError(err) || !isGrantRejectionStatus(statusCodeFromError(err)) {
 		return false
 	}
-	if !isInvalidGrantErrorMessage(err.Error()) {
+	return strings.EqualFold(errorCodeFromError(err), "invalid_grant") || isInvalidGrantBody(extractErrorBody(err))
+}
+
+// isInvalidGrantRefreshError also reads the text. Use it for refresh errors only.
+func isInvalidGrantRefreshError(err error) bool {
+	return err != nil && !codex.IsRefreshPreSendError(err) && isInvalidGrantErrorMessage(err.Error()) &&
+		isGrantRejectionStatus(statusCodeFromError(err))
+}
+
+func isGrantRejectionStatus(status int) bool {
+	return status == http.StatusBadRequest || status == http.StatusUnauthorized || status == 0
+}
+
+// providerAnswerPrefix is the text our refresh errors, or a relay, put before the
+// provider's answer. It is anchored, so quoting it inside a message has no effect.
+var providerAnswerPrefix = regexp.MustCompile(`(?i)^(?:[a-z :0-9]*refresh failed with status \d+: |[a-z :0-9]*oauth token request failed \(\d+[^)]*\): |bad response status code \d+, message: )$`)
+
+// isInvalidGrantBody reports whether an error answer, alone or behind a
+// known prefix, names invalid_grant in its error field.
+func isInvalidGrantBody(message string) bool {
+	message = strings.TrimSpace(message)
+	start := strings.IndexByte(message, '{')
+	if start < 0 {
+		return strings.EqualFold(message, "invalid_grant")
+	}
+	if start > 0 && !providerAnswerPrefix.MatchString(message[:start]) {
 		return false
 	}
-	status := statusCodeFromError(err)
-	if status == http.StatusBadRequest || status == http.StatusUnauthorized || status == 0 {
-		return true
+	body := message[start:]
+	for _, path := range []string{"error", "error.code", "error.type", "error.status"} {
+		if strings.EqualFold(strings.TrimSpace(ojson.Get(body, path).String()), "invalid_grant") {
+			return true
+		}
 	}
 	return false
 }
 
 func isInvalidGrantResultError(err *Error) bool {
-	if err == nil {
-		return false
-	}
-	if !isInvalidGrantErrorMessage(err.Code) && !isInvalidGrantErrorMessage(err.Message) {
-		return false
-	}
-	status := statusCodeFromResult(err)
-	if status == http.StatusBadRequest || status == http.StatusUnauthorized || status == 0 {
-		return true
-	}
-	return false
+	return err != nil && isGrantRejectionStatus(statusCodeFromResult(err)) &&
+		(strings.EqualFold(strings.TrimSpace(err.Code), "invalid_grant") || isInvalidGrantBody(err.Message))
 }
 
 func isCreditBalanceTooLowError(err error) bool {
