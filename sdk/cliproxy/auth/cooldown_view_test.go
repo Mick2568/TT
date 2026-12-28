@@ -123,7 +123,7 @@ func TestCooldownSnapshotForAuthReasons(t *testing.T) {
 		{name: "propagated quota hides old error", quota: QuotaState{Exceeded: true, Reason: "credential_quota", BackoffLevel: 6}, err: &Error{HTTPStatus: 401}, reason: "credential_quota"},
 		{name: "quota hides unrelated error", quota: QuotaState{Exceeded: true, Reason: "quota"}, err: &Error{HTTPStatus: 503}, reason: "quota", backoff: true},
 		{name: "challenge", quota: QuotaState{Exceeded: true, Reason: "cloudflare challenge"}, err: &Error{HTTPStatus: 403, Message: "cf-mitigated: challenge"}, reason: "cloudflare_challenge", status: 403, backoff: true},
-		{name: "model unsupported", err: &Error{HTTPStatus: 400, Message: "model not supported"}, reason: "model_not_supported", status: 400},
+		{name: "model unsupported", err: &Error{HTTPStatus: 400, Code: "model_not_supported", Message: "model not supported"}, reason: "model_not_supported", status: 400},
 		{name: "invalid grant", err: &Error{HTTPStatus: 400, Message: "invalid_grant"}, reason: "invalid_grant", status: 400},
 		{name: "unauthorized", err: &Error{HTTPStatus: 401}, reason: "unauthorized", status: 401},
 		{name: "payment", err: &Error{HTTPStatus: 402}, reason: "payment_required", status: 402},

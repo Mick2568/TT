@@ -5486,7 +5486,29 @@ func isModelSupportError(err error) bool {
 	if status != http.StatusBadRequest && status != http.StatusUnprocessableEntity && status != http.StatusNotFound {
 		return false
 	}
-	return isModelSupportErrorMessage(err.Error())
+	return isModelSupportIdentifier(errorCodeFromError(err)) || isModelSupportBody(extractErrorBody(err))
+}
+
+func isModelSupportIdentifier(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "model_not_supported", "unsupported_model", "model_unavailable":
+		return true
+	default:
+		return false
+	}
+}
+
+// isModelSupportBody accepts an error code about the model, or model wording on
+// an error the provider pins to the "model" parameter, which we set ourselves.
+// Wording alone is not enough: it may repeat what the customer sent.
+func isModelSupportBody(message string) bool {
+	body := providerAnswer(message)
+	for _, path := range []string{"error", "error.code", "error.type", "code", "type"} {
+		if isModelSupportIdentifier(ojson.Get(body, path).String()) {
+			return true
+		}
+	}
+	return ojson.Get(body, "error.param").String() == "model" && isModelSupportErrorMessage(ojson.Get(body, "error.message").String())
 }
 
 func isInvalidGrantErrorMessage(message string) bool {
@@ -5516,18 +5538,23 @@ func isGrantRejectionStatus(status int) bool {
 // provider's answer. It is anchored, so quoting it inside a message has no effect.
 var providerAnswerPrefix = regexp.MustCompile(`(?i)^(?:[a-z :0-9]*refresh failed with status \d+: |[a-z :0-9]*oauth token request failed \(\d+[^)]*\): |bad response status code \d+, message: )$`)
 
-// isInvalidGrantBody reports whether an error answer, alone or behind a
-// known prefix, names invalid_grant in its error field.
-func isInvalidGrantBody(message string) bool {
+// providerAnswer returns the JSON answer, alone or behind a known prefix.
+func providerAnswer(message string) string {
 	message = strings.TrimSpace(message)
 	start := strings.IndexByte(message, '{')
-	if start < 0 {
-		return strings.EqualFold(message, "invalid_grant")
+	if start < 0 || start > 0 && !providerAnswerPrefix.MatchString(message[:start]) {
+		return ""
 	}
-	if start > 0 && !providerAnswerPrefix.MatchString(message[:start]) {
-		return false
+	return message[start:]
+}
+
+// isInvalidGrantBody reports whether an error answer names invalid_grant in its
+// error field.
+func isInvalidGrantBody(message string) bool {
+	if strings.EqualFold(strings.TrimSpace(message), "invalid_grant") {
+		return true
 	}
-	body := message[start:]
+	body := providerAnswer(message)
 	for _, path := range []string{"error", "error.code", "error.type", "error.status"} {
 		if strings.EqualFold(strings.TrimSpace(ojson.Get(body, path).String()), "invalid_grant") {
 			return true
@@ -5581,7 +5608,7 @@ func isModelSupportResultError(err *Error) bool {
 	if status != http.StatusBadRequest && status != http.StatusUnprocessableEntity && status != http.StatusNotFound {
 		return false
 	}
-	return isModelSupportErrorMessage(err.Message)
+	return isModelSupportIdentifier(err.Code) || isModelSupportBody(err.Message)
 }
 
 func isCloudflareChallengeErrorMessage(message string) bool {
@@ -5593,30 +5620,33 @@ func isCloudflareChallengeErrorMessage(message string) bool {
 }
 
 // isCloudflareChallengeError checks whether err is a Cloudflare bot/waf challenge.
-// Cloudflare challenges are served with HTTP 403. HTTP status >= 500 indicates an
-// upstream gateway/origin failure (such as 520-526 origin errors) and takes precedence
-// over challenge classification.
+// See isCloudflareChallengeStatus for the statuses that exclude it.
 func isCloudflareChallengeError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if status := statusCodeFromError(err); status >= 500 {
-		return false
-	}
-	return isCloudflareChallengeErrorMessage(err.Error())
+	return isCloudflareChallengeStatus(statusCodeFromError(err)) && isCloudflareChallengeErrorMessage(err.Error())
 }
 
 // isCloudflareChallengeResultError checks whether err is a Cloudflare bot/waf challenge.
-// Responses with HTTP status >= 500 represent upstream gateway/origin failures
-// (such as Cloudflare 520-526) and are excluded from challenge classification.
+// See isCloudflareChallengeStatus for the statuses that exclude it.
 func isCloudflareChallengeResultError(err *Error) bool {
 	if err == nil {
 		return false
 	}
-	if status := statusCodeFromResult(err); status >= 500 {
+	return isCloudflareChallengeStatus(statusCodeFromResult(err)) && isCloudflareChallengeErrorMessage(err.Message)
+}
+
+// isCloudflareChallengeStatus excludes origin failures (5xx, such as 520-526) and
+// the statuses a provider uses for a bad request, whose text may repeat what the
+// customer sent. A challenge itself is served with 403.
+func isCloudflareChallengeStatus(status int) bool {
+	switch status {
+	case http.StatusBadRequest, http.StatusNotFound, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
 		return false
+	default:
+		return status < 500
 	}
-	return isCloudflareChallengeErrorMessage(err.Message)
 }
 
 // isTOSViolationResultError reports whether the failure is a terminal Antigravity
@@ -6150,8 +6180,8 @@ func isExplicitModelNotFoundMessage(message, requestedModel string) bool {
 	if strings.Contains(lower, "in request") || strings.Contains(lower, "in body") || strings.Contains(lower, "request body") {
 		return false
 	}
-	normalized := strings.NewReplacer("-", "_").Replace(lower)
-	if strings.Contains(normalized, "model_not_found") || strings.Contains(normalized, "unknown_model") {
+	switch strings.NewReplacer("-", "_").Replace(lower) {
+	case "model_not_found", "unknown_model":
 		return true
 	}
 	for _, prefix := range []string{"no such model", "unknown model"} {

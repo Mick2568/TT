@@ -370,6 +370,7 @@ func TestManagerExecute_OpenAICompatAliasPoolFallsBackOnModelSupportBadRequest(t
 	alias := "claude-opus-4.66"
 	modelSupportErr := &Error{
 		HTTPStatus: http.StatusBadRequest,
+		Code:       "model_not_supported",
 		Message:    "invalid_request_error: The requested model is not supported.",
 	}
 	executor := &openAICompatPoolExecutor{
@@ -416,6 +417,7 @@ func TestManagerExecute_OpenAICompatAliasPoolFallsBackOnModelSupportUnprocessabl
 	alias := "claude-opus-4.66"
 	modelSupportErr := &Error{
 		HTTPStatus: http.StatusUnprocessableEntity,
+		Code:       "model_not_supported",
 		Message:    "The requested model is not supported.",
 	}
 	executor := &openAICompatPoolExecutor{
@@ -593,6 +595,7 @@ func TestManagerExecute_OpenAICompatAliasPoolSkipsSuspendedUpstreamOnLaterReques
 	alias := "claude-opus-4.66"
 	modelSupportErr := &Error{
 		HTTPStatus: http.StatusBadRequest,
+		Code:       "model_not_supported",
 		Message:    "invalid_request_error: The requested model is not supported.",
 	}
 	executor := &openAICompatPoolExecutor{
@@ -630,6 +633,7 @@ func TestManagerExecuteStream_OpenAICompatAliasPoolSkipsSuspendedUpstreamOnLater
 	alias := "claude-opus-4.66"
 	modelSupportErr := &Error{
 		HTTPStatus: http.StatusUnprocessableEntity,
+		Code:       "model_not_supported",
 		Message:    "The requested model is not supported.",
 	}
 	executor := &openAICompatPoolExecutor{
@@ -697,6 +701,7 @@ func TestManagerExecuteCount_OpenAICompatAliasPoolSkipsSuspendedUpstreamOnLaterR
 	alias := "claude-opus-4.66"
 	modelSupportErr := &Error{
 		HTTPStatus: http.StatusBadRequest,
+		Code:       "model_not_supported",
 		Message:    "invalid_request_error: The requested model is unsupported.",
 	}
 	executor := &openAICompatPoolExecutor{
@@ -785,6 +790,7 @@ func TestManagerExecute_OpenAICompatAliasPoolBlockedAuthDoesNotConsumeRetryBudge
 
 	modelSupportErr := &Error{
 		HTTPStatus: http.StatusBadRequest,
+		Code:       "model_not_supported",
 		Message:    "invalid_request_error: The requested model is not supported.",
 	}
 	for _, upstreamModel := range []string{"deepseek-v3.1", "glm-5"} {
