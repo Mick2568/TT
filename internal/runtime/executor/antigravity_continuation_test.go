@@ -780,6 +780,15 @@ func TestAntigravityNativePassthroughContinuationAllowedWithoutContents(t *testi
 	}
 }
 func TestAntigravityContinuationZeroDelayRetryHonorsMaxRetries(t *testing.T) {
+	disabled := &config.Config{}
+	disabled.Antigravity.DisableSameAuthRetry = true
+	t.Run("default", func(t *testing.T) {
+		testAntigravityContinuationZeroDelayRetry(t, &config.Config{}, 1+helps.AntigravityMaxContinuationRetriesPerLeg)
+	})
+	t.Run("disabled", func(t *testing.T) { testAntigravityContinuationZeroDelayRetry(t, disabled, 1) })
+}
+
+func testAntigravityContinuationZeroDelayRetry(t *testing.T, cfg *config.Config, wantLeg2Calls int) {
 	origSleep := antigravityTPURetrySleep
 	antigravityTPURetrySleep = func(_ context.Context, _ time.Duration) error { return nil }
 	t.Cleanup(func() { antigravityTPURetrySleep = origSleep })
@@ -805,8 +814,8 @@ func TestAntigravityContinuationZeroDelayRetryHonorsMaxRetries(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	exec := NewAntigravityExecutor(&config.Config{})
-	auth := newIssue7882Auth(t.Name(), srv.URL)
+	exec := NewAntigravityExecutor(cfg)
+	auth := newIssue7882Auth(strings.ReplaceAll(t.Name(), "/", "-"), srv.URL)
 	res, errStream := exec.ExecuteStream(context.Background(), auth, cliproxyexecutor.Request{
 		Model:   "gemini-3-flash",
 		Payload: []byte(`{"model":"gemini-3-flash","messages":[{"role":"user","content":"hi"}],"stream":true}`),
@@ -827,9 +836,8 @@ func TestAntigravityContinuationZeroDelayRetryHonorsMaxRetries(t *testing.T) {
 	if gotErr == nil {
 		t.Fatal("expected stream error after exhausting 0s-delay continuation retries, got nil")
 	}
-	// Initial leg 2 dial + at most 3 retries = 4 total calls.
-	if got := leg2Calls.Load(); got != int32(1+helps.AntigravityMaxContinuationRetriesPerLeg) {
-		t.Fatalf("leg2 dial count = %d, want %d (1 initial + %d retries)", got, 1+helps.AntigravityMaxContinuationRetriesPerLeg, helps.AntigravityMaxContinuationRetriesPerLeg)
+	if got := int(leg2Calls.Load()); got != wantLeg2Calls {
+		t.Fatalf("leg2 dial count = %d, want %d", got, wantLeg2Calls)
 	}
 }
 

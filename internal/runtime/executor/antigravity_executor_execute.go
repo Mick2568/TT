@@ -380,10 +380,7 @@ unaryLegLoop:
 			}
 		}
 
-		maxRetries := helps.AntigravityMaxTPURetries
-		if isContinuationLeg {
-			maxRetries = helps.AntigravityMaxContinuationRetriesPerLeg
-		}
+		maxRetries := e.sameAuthRetryLimit(isContinuationLeg)
 		retried401 := false
 		aicodeLocGen := uint64(0)
 	unaryAttemptLoop:
@@ -1135,10 +1132,7 @@ claudeLegLoop:
 				currentLegPayload = contPayload
 			}
 		}
-		maxRetries := helps.AntigravityMaxTPURetries
-		if isContinuationLeg {
-			maxRetries = helps.AntigravityMaxContinuationRetriesPerLeg
-		}
+		maxRetries := e.sameAuthRetryLimit(isContinuationLeg)
 		var (
 			legRawPayloads       [][]byte
 			legPendingPayload    []byte

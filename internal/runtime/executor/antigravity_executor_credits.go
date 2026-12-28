@@ -600,6 +600,18 @@ func antigravityReadErrFallbackBody(partialBody []byte, errRead error) []byte {
 	return nil
 }
 
+// sameAuthRetryLimit caps how often one upstream request is resent on the same
+// credential before the failure is returned to the caller.
+func (e *AntigravityExecutor) sameAuthRetryLimit(continuationLeg bool) int {
+	if e.cfg != nil && e.cfg.Antigravity.DisableSameAuthRetry {
+		return 0
+	}
+	if continuationLeg {
+		return helps.AntigravityMaxContinuationRetriesPerLeg
+	}
+	return helps.AntigravityMaxTPURetries
+}
+
 func (e *AntigravityExecutor) shouldAntigravitySameAuthMicroRetry(ctx context.Context, auth *cliproxyauth.Auth, statusCode int, headers http.Header, body []byte) (bool, *time.Duration) {
 	if statusCode == http.StatusPaymentRequired {
 		return false, nil
