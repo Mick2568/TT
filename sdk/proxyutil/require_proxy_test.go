@@ -84,12 +84,26 @@ func TestRequireProxyAllowsProxyAndLoopback(t *testing.T) {
 }
 
 func TestRequireProxyOffKeepsDirectConnections(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer server.Close()
+	// Keep the public address, since loopback is never blocked, but answer its dial locally.
+	previous := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	transport := previous.(*http.Transport).Clone()
+	defer transport.CloseIdleConnections()
+	var dialed string
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dialed = addr
+		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+	}
+	http.DefaultTransport = transport
+
 	SetRequireProxy(true)
 	SetRequireProxy(false)
 	if _, mode, errBuild := BuildHTTPTransport("direct"); errBuild != nil || mode != ModeDirect {
 		t.Errorf("direct = %v, %v", mode, errBuild)
 	}
-	if errGet := getWithTimeout(http.DefaultClient, publicURL); errors.Is(errGet, ErrProxyRequired) {
-		t.Errorf("request still blocked: %v", errGet)
+	if errGet := getWithTimeout(http.DefaultClient, publicURL); errGet != nil || dialed != "192.0.2.1:80" {
+		t.Errorf("request was not sent directly: error = %v, dialed %q", errGet, dialed)
 	}
 }

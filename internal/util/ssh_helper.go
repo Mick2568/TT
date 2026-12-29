@@ -10,6 +10,10 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
+// OutboundProbeAddr is the address getOutboundIP routes to. It is exported only so
+// tests in other packages can stay off the network; nothing else may set it.
+var OutboundProbeAddr = "8.8.8.8:80"
+
 // getOutboundIP retrieves the preferred outbound IP address of this machine.
 // It uses a UDP connection to a public DNS server to determine the local IP
 // address that would be used for outbound traffic.
@@ -18,7 +22,7 @@ import (
 //   - string: The outbound IP address as a string
 //   - error: An error if the IP address cannot be determined, nil otherwise
 func getOutboundIP() (string, error) {
-	conn, err := net.Dial("udp", "8.8.8.8:80")
+	conn, err := net.Dial("udp", OutboundProbeAddr)
 	if err != nil {
 		return "", err
 	}

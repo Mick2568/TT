@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
@@ -119,6 +120,9 @@ func (c *doneSignalingContext) Done() <-chan struct{} {
 }
 
 func TestAntigravityLoginRespectsContextCancel(t *testing.T) {
+	previousProbe := util.OutboundProbeAddr
+	t.Cleanup(func() { util.OutboundProbeAddr = previousProbe })
+	util.OutboundProbeAddr = "127.0.0.1:80"
 	origTransport := http.DefaultTransport
 	t.Cleanup(func() {
 		http.DefaultTransport = origTransport
