@@ -169,9 +169,9 @@ func TestAntigravityLazyReloginFetchesNewCatalogOnRequest(t *testing.T) {
 	h := &reloginHarness{realServiceHarness: startRealService(t, backend, map[string]map[string]any{reloginAuthID: metadata}, func(cfg *config.Config) {
 		cfg.Antigravity.RefreshMode = "lazy"
 	}, nil), metadata: metadata}
-	if reply := h.chat(reloginModel); reply.status != http.StatusOK || !h.serves("gemini-4-neon") {
-		t.Fatalf("first login: status=%d models=%v", reply.status, h.clientModels())
-	}
+	// A discovery that overlaps the file being loaded is discarded, so each step
+	// waits for loading to settle before it checks the result.
+	h.waitFor("first login to serve", func() bool { return h.chat(reloginModel).status == http.StatusOK && h.serves("gemini-4-neon") })
 	h.svc.WaitAntigravityProbes()
 
 	h.setCatalog(http.StatusOK, reloginModel)
@@ -181,7 +181,8 @@ func TestAntigravityLazyReloginFetchesNewCatalogOnRequest(t *testing.T) {
 		auth, ok := h.svc.coreManager.GetByID(reloginAuthID)
 		return ok && coreauth.AntigravityAccessToken(auth) == "access-second-login" && !h.serves("gemini-4-neon")
 	})
-	if reply := h.chat(reloginModel); reply.status != http.StatusOK || !h.serves(reloginModel) || h.serves("gemini-4-neon") {
-		t.Fatalf("second login: status=%d models=%v", reply.status, h.clientModels())
+	h.waitFor("second login to serve", func() bool { return h.chat(reloginModel).status == http.StatusOK && h.serves(reloginModel) })
+	if h.serves("gemini-4-neon") {
+		t.Fatalf("models after the second login = %v, want only its own catalog", h.clientModels())
 	}
 }
