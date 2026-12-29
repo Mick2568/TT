@@ -781,7 +781,7 @@ func TestRefreshAuthForRequest_ClaudeAccountOnHold_DisablesAndStopsRetries(t *te
 		}
 	})
 
-	t.Run("unstructured_plaintext_with_negated_account_on_hold_is_not_account_on_hold", func(t *testing.T) {
+	t.Run("unstructured_plaintext_with_negated_account_on_hold_does_not_disable", func(t *testing.T) {
 		manager := NewManager(nil, &RoundRobinSelector{}, nil)
 		executor := &mockOAuthErrorExecutor{
 			id: "claude",
@@ -812,11 +812,11 @@ func TestRefreshAuthForRequest_ClaudeAccountOnHold_DisablesAndStopsRetries(t *te
 		if current.Disabled || current.Status == StatusDisabled {
 			t.Fatalf("unstructured plain-text error unexpectedly disabled auth: disabled=%v status=%q", current.Disabled, current.Status)
 		}
-		if !current.RequiresSignIn || current.StatusMessage != "unauthorized (refresh token invalid)" {
-			t.Fatalf("state = requires_sign_in=%v status_message=%q, want sign-in required", current.RequiresSignIn, current.StatusMessage)
+		if current.StatusMessage != "invalid grant (retrying)" {
+			t.Fatalf("StatusMessage = %q, want %q", current.StatusMessage, "invalid grant (retrying)")
 		}
-		if current.RefreshError == nil || current.RefreshError.Code != "invalid_grant" || current.RefreshError.Retryable {
-			t.Fatalf("RefreshError = %+v, want non-retryable invalid_grant", current.RefreshError)
+		if current.RefreshError == nil || current.RefreshError.Code != "invalid_grant" || !current.RefreshError.Retryable {
+			t.Fatalf("RefreshError = %+v, want retryable invalid_grant", current.RefreshError)
 		}
 		if authMetadataString(current, "disabled_reason") != "" {
 			t.Fatalf("unexpected disabled_reason=%q for plain-text error", authMetadataString(current, "disabled_reason"))

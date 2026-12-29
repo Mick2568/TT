@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,6 +47,37 @@ func newIssue7882Auth(id, baseURL string) *cliproxyauth.Auth {
 			"expired":       time.Now().Add(time.Hour).Format(time.RFC3339),
 		},
 	}
+}
+
+// fakeIssue7882OAuth keeps the renewal a 401 triggers off the network: only
+// loopback can be dialed, and the test must have tried to reach the token host.
+func fakeIssue7882OAuth(t *testing.T) {
+	t.Helper()
+	var tokenDials atomic.Int32
+	original := antigravityBaseTransport
+	transport := original.Clone()
+	transport.Proxy = nil
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, _, errSplit := net.SplitHostPort(addr)
+		if errSplit != nil {
+			return nil, errSplit
+		}
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			return (&net.Dialer{}).DialContext(ctx, network, addr)
+		}
+		if host != "oauth2.googleapis.com" {
+			t.Errorf("unexpected dial to %s", addr)
+		}
+		tokenDials.Add(1)
+		return nil, errors.New("fake OAuth endpoint unavailable")
+	}
+	antigravityBaseTransport = transport
+	t.Cleanup(func() {
+		antigravityBaseTransport = original
+		if tokenDials.Load() == 0 {
+			t.Error("renewal did not go through the fake transport")
+		}
+	})
 }
 
 func TestAntigravityIssue7882_ExecuteInBandErrorPayloads(t *testing.T) {
@@ -449,6 +482,7 @@ func TestAntigravityIssue7882_ExecuteInBandErrorPayloads(t *testing.T) {
 }
 
 func TestAntigravityIssue7882_EvictsIdleConnectionsOnMidStream403And401(t *testing.T) {
+	fakeIssue7882OAuth(t)
 	reqPayload := []byte(`{"request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}}`)
 	okSSE := "data: {\"response\":{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}}\n\n"
 	plain403SSE := `{"error":{"code":403,"message":"Forbidden","status":"PERMISSION_DENIED"}}`
@@ -579,6 +613,7 @@ func TestAntigravityIssue7882_EvictsIdleConnectionsOnMidStream403And401(t *testi
 }
 
 func TestAntigravityIssue7882_EvictsIdleTransportsOnHTTP401AcrossPaths(t *testing.T) {
+	fakeIssue7882OAuth(t)
 	reqPayload := []byte(`{"request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}}`)
 	body401 := `{"error":{"code":401,"message":"Request had invalid authentication credentials.","status":"UNAUTHENTICATED"}}`
 

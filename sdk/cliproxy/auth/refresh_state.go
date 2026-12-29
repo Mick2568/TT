@@ -129,17 +129,9 @@ func ClassifyRefreshRejection(provider string, err error) (RefreshRejectionKind,
 	if isLoginRejectionCode(code) {
 		return RefreshRejectionCredential, storedRejectionCode(code, status)
 	}
-	if structured {
-		return RefreshRejectionNone, ""
-	}
-	switch status {
-	case http.StatusBadRequest:
-		if isInvalidGrantRefreshError(err) {
-			return RefreshRejectionCredential, "invalid_grant"
-		}
-		if legacy := legacyRejectionCodeFromText(body); legacy != "" {
-			return RefreshRejectionCredential, legacy
-		}
+	// A structured 401 refuses this login even when its code is not a listed one.
+	if structured && status == http.StatusUnauthorized {
+		return RefreshRejectionCredential, "unauthorized"
 	}
 	return RefreshRejectionNone, ""
 }
@@ -284,25 +276,6 @@ func leadingRefreshCode(text string) string {
 		rest := lower[len(code):]
 		if rest == "" || strings.HasPrefix(rest, ":") || strings.HasPrefix(rest, " ") || strings.HasPrefix(rest, "\t") || strings.HasPrefix(rest, "\n") {
 			return code
-		}
-	}
-	return ""
-}
-
-func legacyRejectionCodeFromText(text string) string {
-	lower := strings.ToLower(text)
-	for _, pair := range []struct{ marker, code string }{
-		{"refresh_token_reused", "refresh_token_reused"},
-		{"refresh_token_expired", "refresh_token_expired"},
-		{"refresh_token_invalidated", "refresh_token_invalidated"},
-		{"refresh_token_revoked", "refresh_token_revoked"},
-		{"refresh token expired", "refresh_token_expired"},
-		{"token_revoked", "token_revoked"},
-		{"token revoked", "token_revoked"},
-		{"invalid_rapt", "invalid_rapt"},
-	} {
-		if strings.Contains(lower, pair.marker) {
-			return pair.code
 		}
 	}
 	return ""

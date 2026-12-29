@@ -5005,7 +5005,7 @@ func isRefusedRefreshFor(provider string, err *Error) bool {
 	if !managedRefreshProvider(provider) {
 		return isRefusedRefresh(err)
 	}
-	if err == nil {
+	if err == nil || err.Retryable {
 		return false
 	}
 	status := statusCodeFromResult(err)
@@ -5360,24 +5360,14 @@ func sanitizeRenewalError(auth *Auth, err error) *Error {
 		}
 	}
 	terminal := isTerminalRefreshError(auth, err)
-	code := ""
-	if managedRefreshProvider(provider) {
-		if kind, _ := ClassifyRefreshRejection(provider, err); kind == RefreshRejectionNone {
-			if structured, ok := structuredRefreshCodeFor(provider, err); ok {
-				normalized := normalizedRefreshCode(structured)
-				if isManagedSafeOAuthErrorCode(provider, normalized) || applicationRejectionCodes[normalized] {
-					code = normalized
-				} else {
-					code = "refresh_failed"
-				}
-			} else {
-				code = terminalRefreshErrorCode(provider, raw, statusCode)
-			}
-		} else {
-			code = terminalRefreshErrorCode(provider, raw, statusCode)
+	code := terminalRefreshErrorCode(provider, raw, statusCode)
+	if kind, _ := ClassifyRefreshRejection(provider, err); kind == RefreshRejectionNone && managedRefreshProvider(provider) {
+		structured, ok := structuredRefreshCodeFor(provider, err)
+		if structured = normalizedRefreshCode(structured); ok && isManagedSafeOAuthErrorCode(provider, structured) {
+			code = structured
+		} else if ok {
+			code = "refresh_failed"
 		}
-	} else {
-		code = terminalRefreshErrorCode(provider, raw, statusCode)
 	}
 	var existingAuthErr *Error
 	if errors.As(err, &existingAuthErr) && existingAuthErr != nil && isManagedSafeOAuthErrorCode(provider, existingAuthErr.Code) {

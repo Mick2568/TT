@@ -8514,7 +8514,8 @@ func TestAcquireAntigravityAICodeAccessTokenHardeningAndFetchConfig401Retry(t *t
 
 			svc := &Service{cfg: &config.Config{}}
 			auth := antigravityTestAuth("probe-remint-auth-err", "https://daily-cloudcode-pa.googleapis.com")
-			rt := "rt-remint-auth-err"
+			// Rejections are remembered per token for the process; keep -count reruns independent.
+			rt := fmt.Sprintf("rt-remint-auth-err-%d", time.Now().UnixNano())
 			auth.Metadata["refresh_token"] = rt
 			credKey := antigravityAICodeProbeCredentialKey(auth, rt)
 			antigravityAICodeTokenCacheMu.Lock()
@@ -8923,7 +8924,7 @@ func TestAntigravityAICodeAuthErrorDoesNotTerminallySuppressBroadBearer(t *testi
 
 	cred := antigravityTestAuth("broad-valid-aicode-invalid-grant", v1internalSrv.URL)
 	cred.Status = coreauth.StatusActive
-	cred.Metadata["refresh_token"] = "dead-rt-only"
+	cred.Metadata["refresh_token"] = fmt.Sprintf("dead-rt-only-%d", time.Now().UnixNano())
 	cred.Metadata["expired"] = currentNow.Add(2 * time.Hour).Format(time.RFC3339)
 
 	registered, errReg := manager.Register(t.Context(), cred)
