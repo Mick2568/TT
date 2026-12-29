@@ -510,8 +510,6 @@ func (h *Handler) authenticateManagementKey(cfg managementAuthConfig, clientIP s
 	return true, 0, ""
 }
 
-// persistLocked saves the current in-memory config to disk.
-// It expects the caller to hold h.mu.
 func (h *Handler) accountLimitAuthsLocked() []*coreauth.Auth {
 	if h == nil {
 		return nil
@@ -554,6 +552,8 @@ func (h *Handler) setConfigLocked(cfg *config.Config) {
 	}
 }
 
+// persistLocked saves the current in-memory config to disk.
+// It expects the caller to hold h.mu.
 func (h *Handler) persistLocked(c *gin.Context) bool {
 	if h.rejectAccountLimitConfigChangeLocked(c, h.cfg) {
 		if h.savedCfg != nil {

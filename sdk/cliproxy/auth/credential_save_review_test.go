@@ -168,7 +168,7 @@ func TestAnySuccessfulSaveEndsCredentialSaveFailure(t *testing.T) {
 			store.broken = false
 			save(t, m, cur)
 			after, _ := m.GetByID(auth.ID)
-			if after.CredentialSaveFailed || m.hasPersistRetry(auth.ID) || credentialSaveFailedForAuth(after, time.Now()) {
+			if after.CredentialSaveFailed || m.hasPersistRetry(auth.ID) || credentialSaveFailedForAuth(after, time.Now(), RefreshPolicy{}) {
 				t.Fatalf("still stopped after a successful save: flag=%v pending=%v last=%v refresh=%v",
 					after.CredentialSaveFailed, m.hasPersistRetry(auth.ID), after.LastError, after.RefreshError)
 			}

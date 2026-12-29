@@ -78,6 +78,20 @@ func Parse(raw string) (Setting, error) {
 	}
 }
 
+// IsAnthropicUpstreamURL reports whether u targets Anthropic's first-party API origin.
+func IsAnthropicUpstreamURL(u *url.URL) bool {
+	if u == nil || u.User != nil || !strings.EqualFold(u.Scheme, "https") || !strings.EqualFold(u.Hostname(), "api.anthropic.com") {
+		return false
+	}
+	port := u.Port()
+	return port == "" || port == "443"
+}
+
+// IsChatGPTUpstreamURL reports whether u targets ChatGPT over HTTPS.
+func IsChatGPTUpstreamURL(u *url.URL) bool {
+	return u != nil && u.Scheme == "https" && strings.EqualFold(u.Hostname(), "chatgpt.com")
+}
+
 // ValidRequestProxy reports whether raw is a concrete execution proxy override.
 // The host must be present, and an explicit port must be in the range 1-65535.
 func ValidRequestProxy(raw string) bool {

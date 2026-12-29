@@ -63,14 +63,18 @@ func proxyHostPort(proxyURL *url.URL) (string, error) {
 // EnvProxyURLFor resolves the environment proxy for a target URL using the
 // same HTTP(S)_PROXY and NO_PROXY rules as net/http, while honoring
 // require-proxy. An empty result with a nil error means direct connection.
+// The TLS-fingerprint transports of Anthropic and ChatGPT never read the environment.
 func EnvProxyURLFor(rawURL string) (string, error) {
 	target, errParse := url.Parse(strings.TrimSpace(rawURL))
 	if errParse != nil || target == nil || target.Hostname() == "" {
 		return "", fmt.Errorf("invalid target URL for proxy lookup")
 	}
-	proxyURL, errProxy := httpproxy.FromEnvironment().ProxyFunc()(target)
-	if errProxy != nil {
-		return "", errProxy
+	var proxyURL *url.URL
+	if !IsAnthropicUpstreamURL(target) && !IsChatGPTUpstreamURL(target) {
+		var errProxy error
+		if proxyURL, errProxy = httpproxy.FromEnvironment().ProxyFunc()(target); errProxy != nil {
+			return "", errProxy
+		}
 	}
 	if proxyURL == nil {
 		if requireProxy.Load() && !isLoopbackHost(target.Hostname()) {

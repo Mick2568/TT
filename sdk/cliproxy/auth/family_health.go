@@ -3,7 +3,6 @@ package auth
 import (
 	"context"
 	"errors"
-	"net"
 	"net/url"
 	"strings"
 	"sync"
@@ -99,6 +98,7 @@ func (m *Manager) FamilyHealth(ctx context.Context, family string, now time.Time
 		}
 		return FamilyHealth{Family: family, Reason: HealthReasonAccountLimitExceeded, RecordNotSaved: recordNotSaved}
 	}
+	policy := RefreshPolicyForConfig(cfg)
 	for _, auth := range auths {
 		if auth == nil || healthFamilyForProvider(auth.Provider) != family {
 			continue
@@ -106,7 +106,7 @@ func (m *Manager) FamilyHealth(ctx context.Context, family string, now time.Time
 		if authRecordNotSaved(auth) {
 			recordNotSaved = true
 		}
-		usable, reason := accountHealthForFamily(auth, now)
+		usable, reason := accountHealthForFamily(auth, now, policy)
 		state := accountState{usable: usable, reason: reason}
 		if usable {
 			address, proxyReason := resolveAccountProxy(cfg, auth)
@@ -194,24 +194,24 @@ func healthFamilyForProvider(provider string) string {
 	}
 }
 
-func accountHealthForFamily(auth *Auth, now time.Time) (bool, string) {
+func accountHealthForFamily(auth *Auth, now time.Time, policy RefreshPolicy) (bool, string) {
 	if auth == nil {
 		return false, HealthReasonNoAccount
 	}
 	blocked, blockReason, _ := isAuthBlockedForModel(auth, "", now)
-	if !blocked || blockReason == blockReasonCooldown {
+	if (!blocked || blockReason == blockReasonCooldown) && policy.accessTokenServes(auth, now) {
 		return true, ""
 	}
 	if auth.Disabled || auth.Status == StatusDisabled {
 		return false, HealthReasonAccountDisabled
 	}
-	if credentialSaveFailedForAuth(auth, now) {
+	if credentialSaveFailedForAuth(auth, now, policy) {
 		return false, HealthReasonCredentialSaveFailed
 	}
 	if isOAuthClientRejectedAuth(auth) {
 		return false, HealthReasonOAuthClientRejected
 	}
-	if requiresLoginForFamilyHealth(auth, now) {
+	if requiresLoginForFamilyHealth(auth, now, policy) {
 		return false, HealthReasonLoginRequired
 	}
 	return true, ""
@@ -235,7 +235,7 @@ func isOAuthClientRejectedAuth(auth *Auth) bool {
 	return false
 }
 
-func requiresLoginForFamilyHealth(auth *Auth, now time.Time) bool {
+func requiresLoginForFamilyHealth(auth *Auth, now time.Time, policy RefreshPolicy) bool {
 	if auth == nil {
 		return false
 	}
@@ -245,7 +245,7 @@ func requiresLoginForFamilyHealth(auth *Auth, now time.Time) bool {
 	if !auth.RequiresSignIn {
 		return false
 	}
-	if !auth.HasValidAccessToken(now) {
+	if !policy.accessTokenServes(auth, now) {
 		return true
 	}
 	return strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") &&
@@ -280,49 +280,25 @@ func authRecordNotSaved(auth *Auth) bool {
 
 func resolveAccountProxy(cfg *internalconfig.Config, auth *Auth) (string, string) {
 	raw := ProxyURLFor(cfg, auth)
-	required := proxyutil.ProxyRequired() || (cfg != nil && cfg.RequireProxy)
-	targetURL := providerHealthTargetURL(auth)
+	var errProxy error
 	if raw == "" {
-		envProxy, errEnv := proxyutil.EnvProxyURLFor(targetURL)
-		if errEnv != nil {
-			if errors.Is(errEnv, proxyutil.ErrProxyRequired) {
-				return "", HealthReasonProxyNotConfigured
-			}
-			return "", HealthReasonProxyUnreachable
-		}
-		raw = strings.TrimSpace(envProxy)
-		if raw == "" {
-			if required && !targetIsLoopback(targetURL) {
-				return "", HealthReasonProxyNotConfigured
-			}
-			return "", ""
-		}
+		raw, errProxy = proxyutil.EnvProxyURLFor(providerHealthTargetURL(auth))
 	}
-	setting, errParse := proxyutil.Parse(raw)
-	if errParse != nil {
-		if errors.Is(errParse, proxyutil.ErrProxyRequired) {
-			return "", HealthReasonProxyNotConfigured
-		}
+	var setting proxyutil.Setting
+	if errProxy == nil {
+		setting, errProxy = proxyutil.Parse(raw)
+	}
+	address := ""
+	if errProxy == nil && setting.Mode == proxyutil.ModeProxy {
+		address, errProxy = proxyutil.DialAddress(raw)
+	}
+	switch {
+	case errors.Is(errProxy, proxyutil.ErrProxyRequired):
+		return "", HealthReasonProxyNotConfigured
+	case errProxy != nil:
 		return "", HealthReasonProxyUnreachable
 	}
-	switch setting.Mode {
-	case proxyutil.ModeDirect:
-		if required {
-			return "", HealthReasonProxyNotConfigured
-		}
-		return "", ""
-	case proxyutil.ModeProxy:
-		address, errAddress := proxyutil.DialAddress(raw)
-		if errAddress != nil {
-			return "", HealthReasonProxyUnreachable
-		}
-		return address, ""
-	default:
-		if required {
-			return "", HealthReasonProxyNotConfigured
-		}
-		return "", ""
-	}
+	return address, ""
 }
 
 func providerHealthTargetURL(auth *Auth) string {
@@ -349,17 +325,4 @@ func providerHealthTargetURL(auth *Auth) string {
 		host = "aiplatform.googleapis.com"
 	}
 	return "https://" + host + "/"
-}
-
-func targetIsLoopback(rawURL string) bool {
-	parsed, errParse := url.Parse(strings.TrimSpace(rawURL))
-	if errParse != nil || parsed == nil {
-		return false
-	}
-	host := parsed.Hostname()
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }

@@ -522,6 +522,20 @@ func TestAntigravityRestartWithRecordedRejectionReturnsLoginRequiredOnAllInterfa
 	}
 }
 
+// Requests insist on a refresh for the last five minutes of the access token, so
+// a refused login is reported there and not only once the token has expired.
+func TestAntigravityRefusedLoginInsideRefreshWindowReturnsLoginRequiredOnAllInterfaces(t *testing.T) {
+	const token = "refused-window-refresh"
+	metadata := authMetadata(t, "antigravity", token, false)
+	metadata["expired"] = time.Now().Add(3 * time.Minute).UTC().Format(time.RFC3339)
+	h := startRealService(t, nil, map[string]map[string]any{"antigravity.json": metadata}, nil,
+		func(dir string) { seedRejectedLogin(t, dir, "antigravity", token) })
+	h.assertAllInterfaces(t, "gemini-3-flash", http.StatusServiceUnavailable, loginRejectedWireCode)
+	if h.backend.tokenCount() != 0 || h.backend.inferenceCallCount() != 0 {
+		t.Fatalf("refused login reached the provider: refreshes=%d requests=%d", h.backend.tokenCount(), h.backend.inferenceCallCount())
+	}
+}
+
 func TestAntigravityFirstRejectedRefreshAfterRestartReturnsLoginRequired(t *testing.T) {
 	const token = "first-refresh-rejected-token"
 	files := map[string]map[string]any{

@@ -22,6 +22,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/access"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
@@ -300,7 +301,8 @@ func TestProviderHealthDisabledAndProxyReasonsOverHTTP(t *testing.T) {
 		{
 			name: "proxy_not_configured", provider: "claude", reason: auth.HealthReasonProxyNotConfigured,
 			setup: func(t *testing.T, cfg *config.Config, m *auth.Manager, now time.Time) *Server {
-				cfg.RequireProxy = true
+				proxyutil.SetRequireProxy(true)
+				t.Cleanup(func() { proxyutil.SetRequireProxy(false) })
 				registerProviderHealthAuth(t, m, providerHealthAuth("proxy-missing", "claude", now))
 				return newProviderHealthServer(t, cfg, m)
 			},
@@ -376,10 +378,10 @@ func TestProviderHealthProxyEnvironmentAndRetry(t *testing.T) {
 		})
 		cfg := providerHealthConfig("test-key")
 		m := auth.NewManager(nil, nil, nil)
-		registerProviderHealthAuth(t, m, providerHealthAuth("env", "claude", now))
+		registerProviderHealthAuth(t, m, providerHealthAuth("env", "antigravity", now))
 		server := newProviderHealthServer(t, cfg, m)
 		server.healthProxyChecker = checker
-		assertProviderHealth(t, requestProviderHealth(t, server, http.MethodGet, "claude", "test-key"), http.StatusOK, "claude", true, "", false)
+		assertProviderHealth(t, requestProviderHealth(t, server, http.MethodGet, "gemini", "test-key"), http.StatusOK, "gemini", true, "", false)
 		mu.Lock()
 		defer mu.Unlock()
 		if len(dialed) != 1 || dialed[0] != "env-proxy.example:8080" {
@@ -597,6 +599,42 @@ func TestProviderHealthAbandonedQueryRecordsNothing(t *testing.T) {
 		t.Fatalf("abandoned query recorded %+v", state)
 	}
 	assertProviderHealth(t, requestProviderHealth(t, server, http.MethodGet, "claude", "test-key"), http.StatusOK, "claude", true, "", false)
+}
+
+// The Claude and GPT transports never read HTTPS_PROXY, so with require-proxy it
+// does not count as a configured proxy for them.
+func TestProviderHealthEnvironmentProxyMatchesTransports(t *testing.T) {
+	clearProviderHealthEnv(t)
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+	proxyutil.SetRequireProxy(true)
+	t.Cleanup(func() { proxyutil.SetRequireProxy(false) })
+	for _, tc := range []struct{ provider, family, url string }{
+		{"claude", "claude", "https://api.anthropic.com/v1/messages"},
+		{"codex", "gpt", "https://chatgpt.com/backend-api/codex/responses"},
+	} {
+		cfg := providerHealthConfig("test-key")
+		m := auth.NewManager(nil, nil, nil)
+		a := providerHealthAuth("transport-"+tc.provider, tc.provider, time.Now())
+		registerProviderHealthAuth(t, m, a)
+		server := newProviderHealthServer(t, cfg, m)
+		assertProviderHealth(t, requestProviderHealth(t, server, http.MethodGet, tc.family, "test-key"), http.StatusServiceUnavailable, tc.family, false, auth.HealthReasonProxyNotConfigured, false)
+		req, errReq := http.NewRequest(http.MethodPost, tc.url, nil)
+		if errReq != nil {
+			t.Fatal(errReq)
+		}
+		if _, errDo := helps.NewUtlsHTTPClient(context.Background(), cfg, a, time.Second).Do(req); errDo == nil || !strings.Contains(errDo.Error(), proxyutil.ErrProxyRequired.Error()) {
+			t.Fatalf("%s request = %v, want blocked by require-proxy", tc.provider, errDo)
+		}
+	}
+}
+
+func TestProviderHealthBlockedInExampleKeySafeMode(t *testing.T) {
+	m := auth.NewManager(nil, nil, nil)
+	registerProviderHealthAuth(t, m, providerHealthAuth("safe-mode", "claude", time.Now()))
+	server := newProviderHealthServer(t, providerHealthConfig("your-api-key-1"), m, WithExampleAPIKeySafeMode())
+	if rec := requestProviderHealth(t, server, http.MethodGet, "claude", "your-api-key-1"); rec.Code != http.StatusForbidden {
+		t.Fatalf("health in safe mode = %d, want the same 403 as requests", rec.Code)
+	}
 }
 
 func countProviderHealthLogs(hook *test.Hook) int {
