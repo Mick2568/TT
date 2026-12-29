@@ -121,7 +121,7 @@ func (p RefreshPolicy) CredentialCheck(a *Auth, now time.Time, interval time.Dur
 	if a == nil || (background && !p.Background(a.Provider) && !caps.RetryBlocked) ||
 		hasUnauthorizedAuthFailure(a) || hasDisabledInvalidGrantFailure(a) || hasClaudeAccountOnHoldDisabled(a) ||
 		authDisallowsRefresh(a) || a.AuthKind() == AuthKindAPIKey ||
-		(managedRefreshProvider(a.Provider) && a.RequiresSignIn && isRefusedRefresh(a.RefreshError) && !a.HasValidAccessToken(now)) {
+		(managedRefreshProvider(a.Provider) && a.RequiresSignIn && isRefusedRefreshFor(a.Provider, a.RefreshError) && !a.HasValidAccessToken(now)) {
 		return CredentialRefreshCheck{}
 	}
 	if !caps.RuntimeEvaluator && caps.QuotaRevalidation {

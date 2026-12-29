@@ -2712,7 +2712,7 @@ type RefreshFailureDecision struct {
 }
 
 func applyPreservedManagedRefreshFailure(current *Auth, err error, sanitized *Error, opts RefreshFailureOptions, now time.Time, decision *RefreshFailureDecision) bool {
-	newTOS := isTOSViolationResultError(sanitized) || isTOSViolationResultError(refreshErrorFromError(err))
+	newTOS := isTOSViolationResultError(sanitized) || isTOSViolationResultError(refreshErrorFromErrorForProvider(current.Provider, err))
 	if !managedRefreshProvider(current.Provider) || decision.Terminal || newTOS || decision.accountOnHold ||
 		!current.RequiresSignIn || !authHasUnchangedRejectedRefreshToken(current) {
 		return false
@@ -2762,7 +2762,7 @@ func ApplyCredentialRefreshFailure(current *Auth, err error, now time.Time, opts
 		opts.RejectedAccessToken = authAccessToken(current)
 	}
 	unauthorized := isUnauthorizedRefreshError(err)
-	invalidGrant := isInvalidGrantRefreshError(err)
+	invalidGrant := isManagedInvalidGrantRefreshError(current.Provider, err)
 	if strings.EqualFold(strings.TrimSpace(current.Provider), "antigravity") {
 		unauthorized = statusCodeFromError(err) == http.StatusUnauthorized
 		invalidGrant = invalidGrant && isTerminalRefreshError(current, err)
@@ -2847,7 +2847,7 @@ func ApplyCredentialRefreshFailure(current *Auth, err error, now time.Time, opts
 	}
 	current.Generation++
 	current.UpdatedAt = now
-	current.LastError = refreshErrorFromError(err)
+	current.LastError = refreshErrorFromErrorForProvider(current.Provider, err)
 	decision.tosViolation = isTOSViolationResultError(current.LastError) || isTOSViolationResultError(sanitizedRefreshErr)
 	if decision.tosViolation {
 		if isTOSViolationResultError(sanitizedRefreshErr) {

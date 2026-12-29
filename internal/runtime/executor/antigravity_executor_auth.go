@@ -669,18 +669,19 @@ func (e *AntigravityExecutor) exchangeAICodeAccessToken(ctx context.Context, aut
 	if len(flagSets) > 0 {
 		flags = flagSets[0]
 	}
+	if errState := e.checkAICodeExchangeAllowed(auth, refreshToken); errState != nil {
+		return nil, errState
+	}
 	var authMetadata map[string]any
 	if auth != nil {
 		authMetadata = auth.Metadata
 	}
 	form := sdkauth.AntigravityAICodeGrantFormForMetadata(refreshToken, authMetadata)
-
 	httpReq, errReq := http.NewRequestWithContext(ctx, http.MethodPost, antigravity.TokenEndpoint, strings.NewReader(form.Encode()))
 	if errReq != nil {
 		return nil, errReq
 	}
 	httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
 	httpClient, cleanup := newAntigravityAICodeOAuthHTTPClient(ctx, e.cfg, auth)
 	defer cleanup()
 	reqStart := antigravityNow()
@@ -693,7 +694,6 @@ func (e *AntigravityExecutor) exchangeAICodeAccessToken(ctx context.Context, aut
 			log.Errorf("antigravity executor: close aicode token response body error: %v", errClose)
 		}
 	}()
-
 	bodyBytes, errRead := io.ReadAll(io.LimitReader(httpResp.Body, antigravity.AICodeTokenMaxResponseBytes+1))
 	if errRead != nil {
 		return nil, errRead
@@ -701,19 +701,44 @@ func (e *AntigravityExecutor) exchangeAICodeAccessToken(ctx context.Context, aut
 	if len(bodyBytes) > antigravity.AICodeTokenMaxResponseBytes {
 		return nil, statusErr{code: http.StatusBadGateway, msg: "antigravity aicode token response exceeded size limit", credentialScoped: true}
 	}
+	return e.parseAICodeAccessTokenResponse(ctx, auth, refreshToken, flags, httpResp, bodyBytes, reqStart)
+}
 
+func (e *AntigravityExecutor) checkAICodeExchangeAllowed(auth *cliproxyauth.Auth, refreshToken string) error {
+	if errState := cliproxyauth.CheckCredentialRefreshStateFor("antigravity", auth, refreshToken); errState != nil {
+		return errState
+	}
+	if auth != nil && auth.RequiresSignIn && strings.TrimSpace(auth.RejectedRefreshToken) == strings.TrimSpace(refreshToken) {
+		return antigravityRejectedGrantError(auth)
+	}
+	return nil
+}
+
+type antigravityAICodeResponseError struct {
+	statusErr
+	body []byte
+}
+
+func (e antigravityAICodeResponseError) ResponseBody() []byte { return e.body }
+func (e antigravityAICodeResponseError) Unwrap() error        { return e.statusErr }
+
+func (e *AntigravityExecutor) parseAICodeAccessTokenResponse(ctx context.Context, auth *cliproxyauth.Auth, refreshToken string, flags map[string]bool, httpResp *http.Response, bodyBytes []byte, reqStart time.Time) (*antigravityTokenRefreshData, error) {
 	if httpResp.StatusCode < http.StatusOK || httpResp.StatusCode >= http.StatusMultipleChoices {
+		var errReject error
 		if antigravity.ParseTerminalOAuthGrantError(httpResp.StatusCode, bodyBytes) != "" {
-			return nil, newAntigravityOAuthStatusErr(httpResp.StatusCode, httpResp.Header, bodyBytes, "")
-		}
-		if isAICodeInsufficientScopeError(httpResp.StatusCode, bodyBytes) {
+			errReject = newAntigravityOAuthStatusErr(httpResp.StatusCode, httpResp.Header, bodyBytes, "")
+		} else if isAICodeInsufficientScopeError(httpResp.StatusCode, bodyBytes) {
 			e.markAICodeScopeMissingWithContext(ctx, auth, antigravityAICodeCacheKey(auth), flags, antigravityNow())
 			return nil, errAICodeScopeMissing
+		} else {
+			fallbackMsg := fmt.Sprintf("antigravity aicode token exchange failed with status %d", httpResp.StatusCode)
+			errReject = newAntigravityOAuthStatusErr(httpResp.StatusCode, httpResp.Header, bodyBytes, fallbackMsg)
 		}
-		fallbackMsg := fmt.Sprintf("antigravity aicode token exchange failed with status %d", httpResp.StatusCode)
-		return nil, newAntigravityOAuthStatusErr(httpResp.StatusCode, httpResp.Header, bodyBytes, fallbackMsg)
+		if sErr, ok := errReject.(statusErr); ok {
+			errReject = antigravityAICodeResponseError{statusErr: sErr, body: bodyBytes}
+		}
+		return nil, e.recordAICodeRejectionError(auth, refreshToken, errReject)
 	}
-
 	if rpcErr, hasRPC := antigravity.ParseGoogleInBandRPCError(bodyBytes); hasRPC {
 		mappedCode := antigravity.MapGoogleRPCErrorToHTTPCode(rpcErr.Code, rpcErr.Status, rpcErr.IsScopeInsufficient)
 		if rpcErr.IsScopeInsufficientForHTTPStatus(mappedCode) {
@@ -735,6 +760,21 @@ func (e *AntigravityExecutor) exchangeAICodeAccessToken(ctx context.Context, aut
 		return nil, statusErr{code: http.StatusBadGateway, msg: errGrant.Error(), credentialScoped: true}
 	}
 	return &antigravityTokenRefreshData{AccessToken: token, ExpiresIn: expiresIn, RequestedAt: reqStart}, nil
+}
+
+func (e *AntigravityExecutor) recordAICodeRejectionError(auth *cliproxyauth.Auth, refreshToken string, err error) error {
+	code, rejected := cliproxyauth.RefreshRejectionCode("antigravity", err)
+	if !rejected {
+		return err
+	}
+	cliproxyauth.RecordCredentialRefreshRejectionFor("antigravity", auth, refreshToken, err)
+	var sErr statusErr
+	if errors.As(err, &sErr) && sErr.cause == nil {
+		sErr.cause = antigravity.TerminalOAuthGrantError(code)
+		sErr.terminalUnauthorized = true
+		return sErr
+	}
+	return err
 }
 
 func isAntigravityAICodeScopeMissingError(err error) bool {

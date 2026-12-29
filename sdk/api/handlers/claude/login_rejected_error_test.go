@@ -14,6 +14,7 @@ import (
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/antigravity"
 	codexauth "github.com/router-for-me/CLIProxyAPI/v8/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/refreshstate"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
@@ -308,6 +309,85 @@ func TestApplicationRejectedRefreshIsNotLoginRejectedOnEveryInterface(t *testing
 				}
 			})
 		}
+	}
+}
+
+type terminalApplicationRejection struct {
+	code   string
+	status int
+}
+
+func (e terminalApplicationRejection) Error() string   { return e.code }
+func (e terminalApplicationRejection) StatusCode() int { return e.status }
+func (e terminalApplicationRejection) Unwrap() error {
+	return antigravity.TerminalOAuthGrantError(e.code)
+}
+
+type model401ApplicationRefreshExecutor struct {
+	id     string
+	code   string
+	status int
+}
+
+func (e *model401ApplicationRefreshExecutor) Identifier() string { return e.id }
+func (e *model401ApplicationRefreshExecutor) Execute(ctx context.Context, auth *coreauth.Auth, _ coreexecutor.Request, _ coreexecutor.Options) (coreexecutor.Response, error) {
+	token, _ := auth.Metadata["access_token"].(string)
+	_, errRefresh := coreauth.RefreshExecutionAuth(coreauth.WithRejectedAccessToken(ctx, token), auth, func(context.Context, *coreauth.Auth) (*coreauth.Auth, error) {
+		return nil, terminalApplicationRejection{code: e.code, status: e.status}
+	})
+	if errRefresh == nil {
+		return coreexecutor.Response{}, errors.New("unexpected nil refresh error")
+	}
+	return coreexecutor.Response{}, errRefresh
+}
+func (e *model401ApplicationRefreshExecutor) ExecuteStream(context.Context, *coreauth.Auth, coreexecutor.Request, coreexecutor.Options) (*coreexecutor.StreamResult, error) {
+	return nil, errors.New("unused")
+}
+func (e *model401ApplicationRefreshExecutor) Refresh(context.Context, *coreauth.Auth) (*coreauth.Auth, error) {
+	return nil, errors.New("unused")
+}
+func (e *model401ApplicationRefreshExecutor) CountTokens(context.Context, *coreauth.Auth, coreexecutor.Request, coreexecutor.Options) (coreexecutor.Response, error) {
+	return coreexecutor.Response{}, errors.New("unused")
+}
+func (e *model401ApplicationRefreshExecutor) HttpRequest(context.Context, *coreauth.Auth, *http.Request) (*http.Response, error) {
+	return nil, errors.New("unused")
+}
+
+func TestAntigravityApplicationRejectionAfterModel401IsNotLoginRejectedOnEveryInterface(t *testing.T) {
+	for _, tc := range []struct {
+		code   string
+		status int
+	}{
+		{"invalid_client", http.StatusUnauthorized},
+		{"unauthorized_client", http.StatusBadRequest},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			model := "login-rejected-app-" + tc.code
+			manager := coreauth.NewManager(nil, &coreauth.RoundRobinSelector{}, nil)
+			manager.RegisterExecutor(&model401ApplicationRefreshExecutor{id: "antigravity", code: tc.code, status: tc.status})
+			auth := liveLogin("app-model-401-"+tc.code, "antigravity")
+			if _, errReg := manager.Register(context.Background(), auth); errReg != nil {
+				t.Fatal(errReg)
+			}
+			registry.GetGlobalRegistry().RegisterClient(auth.ID, "antigravity", []*registry.ModelInfo{{ID: model}})
+			t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(auth.ID) })
+			_, errExec := manager.Execute(context.Background(), []string{"antigravity"}, coreexecutor.Request{Model: model}, coreexecutor.Options{})
+			if errExec == nil {
+				t.Fatal("application rejection Execute returned nil error")
+			}
+			cur, _ := manager.GetByID(auth.ID)
+			if cur == nil || cur.RefreshError == nil || cur.RefreshError.Code != tc.code {
+				t.Fatalf("RefreshError = %+v (errExec=%v), want application code %s", cur.RefreshError, errExec, tc.code)
+			}
+			for name, got := range askEveryInterface(t, "antigravity", cur.Clone()) {
+				if got.code == loginRejectedCode {
+					t.Errorf("%s = %+v, must not report application rejection as login rejected", name, got)
+				}
+				if got.calls != 0 {
+					t.Errorf("%s reached executor %d times", name, got.calls)
+				}
+			}
+		})
 	}
 }
 

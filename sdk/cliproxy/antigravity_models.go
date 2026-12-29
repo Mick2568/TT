@@ -2151,11 +2151,43 @@ func newAntigravityAICodeProbeTokenClient(proxyURL string) (*http.Client, func()
 }
 
 func acquireAntigravityAICodeAccessToken(ctx context.Context, credKey, refreshToken, proxyURL string, userAgents ...string) (string, sdkauth.AntigravityProbeStatus, error) {
-	return acquireAntigravityAICodeAccessTokenWithMetadata(ctx, credKey, refreshToken, proxyURL, nil, userAgents...)
+	return acquireAntigravityAICodeAccessTokenWithMetadata(ctx, nil, credKey, refreshToken, proxyURL, nil, userAgents...)
 }
 
-func acquireAntigravityAICodeAccessTokenWithMetadata(ctx context.Context, credKey, refreshToken, proxyURL string, metadata map[string]any, userAgents ...string) (string, sdkauth.AntigravityProbeStatus, error) {
+type antigravityProbeRefreshRejectionError struct {
+	status  int
+	body    []byte
+	message string
+}
+
+func (e antigravityProbeRefreshRejectionError) Error() string   { return e.message }
+func (e antigravityProbeRefreshRejectionError) StatusCode() int { return e.status }
+func (e antigravityProbeRefreshRejectionError) ResponseBody() []byte {
+	return e.body
+}
+
+func recordAntigravityAICodeProbeRejection(auth *coreauth.Auth, refreshToken string, status int, body []byte) {
+	if auth == nil || strings.TrimSpace(refreshToken) == "" {
+		return
+	}
+	msg := antigravity.FormatOAuthErrorBody(body)
+	if msg == "" {
+		msg = fmt.Sprintf("antigravity aicode token exchange failed with status %d", status)
+	}
+	coreauth.RecordCredentialRefreshRejectionFor("antigravity", auth, refreshToken,
+		antigravityProbeRefreshRejectionError{status: status, body: body, message: msg})
+}
+
+func acquireAntigravityAICodeAccessTokenWithMetadata(ctx context.Context, auth *coreauth.Auth, credKey, refreshToken, proxyURL string, metadata map[string]any, userAgents ...string) (string, sdkauth.AntigravityProbeStatus, error) {
 	now := antigravityNowFunc()
+	if auth != nil {
+		if errState := coreauth.CheckCredentialRefreshStateFor("antigravity", auth, refreshToken); errState != nil {
+			if errors.Is(errState, coreauth.ErrRefreshStateUnreadable) {
+				return "", sdkauth.AntigravityProbeStatusTransientError, errState
+			}
+			return "", sdkauth.AntigravityProbeStatusAuthError, errState
+		}
+	}
 	if isAntigravityAICodeScopeCooldown(credKey, now) {
 		return "", sdkauth.AntigravityProbeStatusScopeInsufficient, fmt.Errorf("aicode scope cooldown active")
 	}
@@ -2199,6 +2231,14 @@ func acquireAntigravityAICodeAccessTokenWithMetadata(ctx context.Context, credKe
 		if len(userAgents) > 0 {
 			ua = userAgents[0]
 		}
+		if auth != nil {
+			if errState := coreauth.CheckCredentialRefreshStateFor("antigravity", auth, refreshToken); errState != nil {
+				if errors.Is(errState, coreauth.ErrRefreshStateUnreadable) {
+					return tokenFlightResult{status: sdkauth.AntigravityProbeStatusTransientError}, errState
+				}
+				return tokenFlightResult{status: sdkauth.AntigravityProbeStatusAuthError}, errState
+			}
+		}
 		httpReq, errReq := sdkauth.NewAntigravityAICodeGrantRequestForMetadata(tokenCtx, antigravityAICodeTokenEndpoint, refreshToken, ua, metadata)
 		if errReq != nil {
 			return tokenFlightResult{status: sdkauth.AntigravityProbeStatusTransientError}, fmt.Errorf("create aicode token request: %w", errReq)
@@ -2219,38 +2259,9 @@ func acquireAntigravityAICodeAccessTokenWithMetadata(ctx context.Context, credKe
 		if errRead != nil || len(bodyBytes) > antigravity.AICodeTokenMaxResponseBytes {
 			return tokenFlightResult{status: sdkauth.AntigravityProbeStatusTransientError}, fmt.Errorf("read aicode token response failed")
 		}
-		if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-			rpcErr, hasRPC := antigravity.ParseGoogleInBandRPCError(bodyBytes)
-			if (hasRPC && rpcErr.IsScopeInsufficientForHTTPStatus(resp.StatusCode)) ||
-				helps.IsAICodeInsufficientScopeError(resp.StatusCode, bodyBytes) {
-				markAntigravityAICodeScopeInsufficient(credKey, antigravityNowFunc())
-				return tokenFlightResult{status: sdkauth.AntigravityProbeStatusScopeInsufficient}, fmt.Errorf("aicode token exchange rejected for missing scope")
-			}
-			status := sdkauth.AntigravityProbeStatusTransientError
-			if resp.StatusCode == http.StatusUnauthorized ||
-				antigravity.ParseTerminalOAuthGrantError(resp.StatusCode, bodyBytes) != "" {
-				status = sdkauth.AntigravityProbeStatusAuthError
-			}
-			return tokenFlightResult{status: status}, fmt.Errorf("aicode token exchange failed with status %d", resp.StatusCode)
-		}
-		if rpcErr, hasRPC := antigravity.ParseGoogleInBandRPCError(bodyBytes); hasRPC {
-			mappedStatus := antigravity.MapGoogleRPCErrorToHTTPCode(rpcErr.Code, rpcErr.Status, rpcErr.IsScopeInsufficient)
-			if rpcErr.IsScopeInsufficientForHTTPStatus(mappedStatus) {
-				markAntigravityAICodeScopeInsufficient(credKey, antigravityNowFunc())
-				return tokenFlightResult{status: sdkauth.AntigravityProbeStatusScopeInsufficient}, fmt.Errorf("aicode token exchange in-band scope error")
-			}
-			return tokenFlightResult{status: sdkauth.AntigravityProbeStatusTransientError}, fmt.Errorf("aicode token exchange in-band error: %s", rpcErr.Summary())
-		}
-		accessToken, expiresIn, errGrant := antigravity.ParseAICodeTokenGrant(bodyBytes)
-		if errors.Is(errGrant, antigravity.ErrUnusableAICodeTokenGrant) {
-			markAntigravityAICodeScopeInsufficient(credKey, antigravityNowFunc())
-			return tokenFlightResult{status: sdkauth.AntigravityProbeStatusScopeInsufficient}, errGrant
-		}
-		if errors.Is(errGrant, antigravity.ErrInvalidAICodeToken) {
-			return tokenFlightResult{status: sdkauth.AntigravityProbeStatusAuthError}, errGrant
-		}
+		accessToken, expiresIn, probeStatus, errGrant := parseAntigravityAICodeProbeResponse(credKey, auth, refreshToken, resp.StatusCode, bodyBytes)
 		if errGrant != nil {
-			return tokenFlightResult{status: sdkauth.AntigravityProbeStatusTransientError}, errGrant
+			return tokenFlightResult{status: probeStatus}, errGrant
 		}
 		expiresAt := antigravity.AICodeTokenExpiresAt(reqStart, expiresIn)
 		commitNow := antigravityNowFunc()
@@ -2286,6 +2297,43 @@ func acquireAntigravityAICodeAccessTokenWithMetadata(ctx context.Context, credKe
 	}
 }
 
+func parseAntigravityAICodeProbeResponse(credKey string, auth *coreauth.Auth, refreshToken string, statusCode int, bodyBytes []byte) (string, int64, sdkauth.AntigravityProbeStatus, error) {
+	if statusCode < http.StatusOK || statusCode >= http.StatusMultipleChoices {
+		rpcErr, hasRPC := antigravity.ParseGoogleInBandRPCError(bodyBytes)
+		if (hasRPC && rpcErr.IsScopeInsufficientForHTTPStatus(statusCode)) ||
+			helps.IsAICodeInsufficientScopeError(statusCode, bodyBytes) {
+			markAntigravityAICodeScopeInsufficient(credKey, antigravityNowFunc())
+			return "", 0, sdkauth.AntigravityProbeStatusScopeInsufficient, fmt.Errorf("aicode token exchange rejected for missing scope")
+		}
+		status := sdkauth.AntigravityProbeStatusTransientError
+		if statusCode == http.StatusUnauthorized || antigravity.ParseTerminalOAuthGrantError(statusCode, bodyBytes) != "" {
+			status = sdkauth.AntigravityProbeStatusAuthError
+		}
+		recordAntigravityAICodeProbeRejection(auth, refreshToken, statusCode, bodyBytes)
+		return "", 0, status, fmt.Errorf("aicode token exchange failed with status %d", statusCode)
+	}
+	if rpcErr, hasRPC := antigravity.ParseGoogleInBandRPCError(bodyBytes); hasRPC {
+		mappedStatus := antigravity.MapGoogleRPCErrorToHTTPCode(rpcErr.Code, rpcErr.Status, rpcErr.IsScopeInsufficient)
+		if rpcErr.IsScopeInsufficientForHTTPStatus(mappedStatus) {
+			markAntigravityAICodeScopeInsufficient(credKey, antigravityNowFunc())
+			return "", 0, sdkauth.AntigravityProbeStatusScopeInsufficient, fmt.Errorf("aicode token exchange in-band scope error")
+		}
+		return "", 0, sdkauth.AntigravityProbeStatusTransientError, fmt.Errorf("aicode token exchange in-band error: %s", rpcErr.Summary())
+	}
+	accessToken, expiresIn, errGrant := antigravity.ParseAICodeTokenGrant(bodyBytes)
+	if errors.Is(errGrant, antigravity.ErrUnusableAICodeTokenGrant) {
+		markAntigravityAICodeScopeInsufficient(credKey, antigravityNowFunc())
+		return "", 0, sdkauth.AntigravityProbeStatusScopeInsufficient, errGrant
+	}
+	if errors.Is(errGrant, antigravity.ErrInvalidAICodeToken) {
+		return "", 0, sdkauth.AntigravityProbeStatusAuthError, errGrant
+	}
+	if errGrant != nil {
+		return "", 0, sdkauth.AntigravityProbeStatusTransientError, errGrant
+	}
+	return accessToken, expiresIn, sdkauth.AntigravityProbeStatusSuccess, nil
+}
+
 func antigravityAutoSelectsAICode(cfg *sdkauth.AICodeConfigResponse) bool {
 	jetski, _ := cfg.BoolFlag(coreauth.AntigravityAICodeFlagUseJetskiEndpoint)
 	migrate, _ := cfg.BoolFlag(coreauth.AntigravityAICodeFlagEnableInferenceTrafficMigration)
@@ -2314,7 +2362,7 @@ func (s *Service) probeAntigravityAICodeControlPlane(ctx context.Context, auth *
 	if cfg != nil && cfg.Antigravity.UserAgentPlatform != "" {
 		tokenUA = userAgent
 	}
-	aicodeToken, tokStatus, errTok := acquireAntigravityAICodeAccessTokenWithMetadata(ctx, credKey, refreshToken, proxyURL, auth.Metadata, tokenUA)
+	aicodeToken, tokStatus, errTok := acquireAntigravityAICodeAccessTokenWithMetadata(ctx, auth, credKey, refreshToken, proxyURL, auth.Metadata, tokenUA)
 	if errTok != nil || tokStatus != sdkauth.AntigravityProbeStatusSuccess || aicodeToken == "" {
 		switch tokStatus {
 		case sdkauth.AntigravityProbeStatusScopeInsufficient:
@@ -2379,7 +2427,7 @@ func (s *Service) probeAntigravityAICodeControlPlane(ctx context.Context, auth *
 		}
 		retried401 = true
 		evictAntigravityAICodeTokenIfMatch(credKey, failedToken)
-		freshToken, freshStatus, errFresh := acquireAntigravityAICodeAccessTokenWithMetadata(ctx, credKey, refreshToken, proxyURL, auth.Metadata, tokenUA)
+		freshToken, freshStatus, errFresh := acquireAntigravityAICodeAccessTokenWithMetadata(ctx, auth, credKey, refreshToken, proxyURL, auth.Metadata, tokenUA)
 		if errFresh != nil || freshStatus != sdkauth.AntigravityProbeStatusSuccess || freshToken == "" {
 			switch freshStatus {
 			case sdkauth.AntigravityProbeStatusScopeInsufficient:

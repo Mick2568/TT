@@ -101,7 +101,9 @@ func ClassifyRefreshRejection(provider string, err error) (RefreshRejectionKind,
 		if code == "" || nonRejectionRefreshCodes[code] {
 			return RefreshRejectionNone, ""
 		}
-		return RefreshRejectionCredential, storedRejectionCode(code, http.StatusUnauthorized)
+		if isLoginRejectionCode(code) {
+			return RefreshRejectionCredential, storedRejectionCode(code, http.StatusUnauthorized)
+		}
 	}
 	status := statusCodeFromError(err)
 	if status == 0 {
@@ -114,15 +116,9 @@ func ClassifyRefreshRejection(provider string, err error) (RefreshRejectionKind,
 	if body == "" {
 		body = err.Error()
 	}
-	code := normalizedRefreshCode(errorCodeFromError(err))
-	if !isLoginRejectionCode(code) && !applicationRejectionCodes[code] && !nonRejectionRefreshCodes[code] {
-		if bodyCode := refreshErrorCodeFromBody(body); bodyCode != "" {
-			code = bodyCode
-		} else if leading := leadingRefreshCode(err.Error()); leading != "" {
-			code = leading
-		} else {
-			code = ""
-		}
+	code, structured := structuredRefreshCodeFor(provider, err)
+	if !structured && (status == 0 || status == http.StatusBadRequest) {
+		code = leadingRefreshCode(err.Error())
 	}
 	if isNonRejectionRefreshFailure(err, status, code, body) {
 		return RefreshRejectionNone, ""
@@ -133,9 +129,10 @@ func ClassifyRefreshRejection(provider string, err error) (RefreshRejectionKind,
 	if isLoginRejectionCode(code) {
 		return RefreshRejectionCredential, storedRejectionCode(code, status)
 	}
+	if structured {
+		return RefreshRejectionNone, ""
+	}
 	switch status {
-	case http.StatusUnauthorized:
-		return RefreshRejectionCredential, "unauthorized"
 	case http.StatusBadRequest:
 		if isInvalidGrantRefreshError(err) {
 			return RefreshRejectionCredential, "invalid_grant"
@@ -169,13 +166,36 @@ func refreshStatusFromMessage(message string) int {
 	return status
 }
 
-func refreshErrorCodeFromBody(body string) string {
-	answer := providerAnswer(body)
+func managedProviderAnswer(message string) string {
+	message = strings.TrimSpace(message)
+	for {
+		lower := strings.ToLower(message)
+		const attemptsPrefix = "token refresh failed after "
+		if !strings.HasPrefix(lower, attemptsPrefix) {
+			break
+		}
+		idx := strings.Index(message, ": ")
+		if idx < 0 {
+			break
+		}
+		header := lower[:idx]
+		if !strings.HasSuffix(header, " attempt") && !strings.HasSuffix(header, " attempts") {
+			break
+		}
+		message = strings.TrimSpace(message[idx+2:])
+	}
+	return providerAnswer(message)
+}
+
+// refreshErrorCodeFromBody returns the provider's structured error code when
+// the body contains one, including codes outside the rejection whitelist.
+func refreshErrorCodeFromBody(body string) (string, bool) {
+	answer := managedProviderAnswer(body)
 	if answer == "" || !ojson.Valid(answer) {
-		return ""
+		return "", false
 	}
 	code := ""
-	for _, path := range []string{"error_subtype", "error.error_subtype", "error", "error.code", "error.type", "error.status", "code", "type", "status"} {
+	for _, path := range []string{"error", "error.code", "error.type", "error.status", "code", "type", "status"} {
 		node := ojson.Get(answer, path)
 		if !node.Exists() || node.Type != ojson.String {
 			continue
@@ -184,10 +204,11 @@ func refreshErrorCodeFromBody(body string) string {
 		if candidate == "" {
 			continue
 		}
-		if isLoginRejectionCode(candidate) || applicationRejectionCodes[candidate] || nonRejectionRefreshCodes[candidate] {
-			code = candidate
-			break
-		}
+		code = candidate
+		break
+	}
+	if code == "" {
+		return "", false
 	}
 	if code == "invalid_grant" {
 		subtype := normalizedRefreshCode(ojson.Get(answer, "error_subtype").String())
@@ -195,10 +216,63 @@ func refreshErrorCodeFromBody(body string) string {
 			subtype = normalizedRefreshCode(ojson.Get(answer, "error.error_subtype").String())
 		}
 		if subtype == "invalid_rapt" {
-			return "invalid_rapt"
+			return "invalid_rapt", true
 		}
 	}
-	return code
+	return code, true
+}
+
+func structuredRefreshCodeFor(provider string, err error) (string, bool) {
+	if err == nil || !managedRefreshProvider(provider) {
+		return "", false
+	}
+	var terminal antigravity.TerminalOAuthGrantError
+	if errors.As(err, &terminal) {
+		if code := normalizedRefreshCode(string(terminal)); code != "" {
+			return code, true
+		}
+	}
+	rawCode := normalizedRefreshCode(errorCodeFromError(err))
+	if rawCode == antigravityTerminalOAuthGrantCode {
+		body := extractErrorBody(err)
+		if body == "" {
+			body = err.Error()
+		}
+		if code := underlyingAntigravityTerminalCode(body); code != "" {
+			return code, true
+		}
+		return rawCode, true
+	}
+	if rawCode != "" {
+		return rawCode, true
+	}
+	body := extractErrorBody(err)
+	if body == "" {
+		body = err.Error()
+	}
+	if code, ok := refreshErrorCodeFromBody(body); ok {
+		return code, true
+	}
+	return "", false
+}
+
+func underlyingAntigravityTerminalCode(text string) string {
+	trimmed := strings.TrimSpace(text)
+	prefix := antigravityTerminalOAuthGrantCode + ":"
+	for strings.HasPrefix(strings.ToLower(trimmed), prefix) {
+		trimmed = strings.TrimSpace(trimmed[len(prefix):])
+	}
+	return leadingRefreshCode(trimmed)
+}
+
+func isManagedInvalidGrantRefreshError(provider string, err error) bool {
+	if !managedRefreshProvider(provider) {
+		return isInvalidGrantRefreshError(err)
+	}
+	if code, structured := structuredRefreshCodeFor(provider, err); structured {
+		return normalizedRefreshCode(code) == "invalid_grant"
+	}
+	return isInvalidGrantRefreshError(err)
 }
 
 func leadingRefreshCode(text string) string {
@@ -449,7 +523,7 @@ func ApplyRecordedRefreshRejection(auth *Auth, now time.Time) bool {
 	if result.Status != refreshstate.StatusRejected {
 		return false
 	}
-	if auth.RequiresSignIn && auth.RejectedRefreshToken == token && auth.RefreshError != nil && isRefusedRefresh(auth.RefreshError) {
+	if auth.RequiresSignIn && auth.RejectedRefreshToken == token && auth.RefreshError != nil && isRefusedRefreshFor(auth.Provider, auth.RefreshError) {
 		return false
 	}
 	ApplyCredentialRefreshFailure(auth, RecordedRefreshRejectionError(provider, result.Code), now, RefreshFailureOptions{})
