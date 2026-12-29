@@ -423,6 +423,61 @@ func TestGPTLoginsTurnReadOnlyBeforeOrDuringRefresh(t *testing.T) {
 	}
 }
 
+// A login disabled while its new credential is still unsaved stays disabled after
+// the save and after a restart, and the new credential is kept.
+func TestGPTDisabledWhileSavePendingStaysDisabled(t *testing.T) {
+	denyFolderWrites(t, t.TempDir()) // skips here, not inside the refresh
+	for _, writable := range []bool{false, true} {
+		for _, field := range []string{"", `"disabled":false,`} {
+			t.Run(fmt.Sprintf("writable=%t field=%t", writable, field != ""), func(t *testing.T) {
+				lab := newGPTSaveLab(t)
+				path := lab.addLogin(t, "used.json", time.Now().Add(-time.Hour))
+				raw, errRead := os.ReadFile(path)
+				if errRead != nil {
+					t.Fatal(errRead)
+				}
+				if errWrite := os.WriteFile(path, append([]byte("{"+field), raw[1:]...), 0o600); errWrite != nil {
+					t.Fatal(errWrite)
+				}
+				restore := func() {}
+				lab.tokens.answer = func(r *http.Request) (*http.Response, error) {
+					restore = denyFolderWrites(t, lab.dir)
+					return tokenReply(r, http.StatusOK, `{"access_token":"new-access","refresh_token":"new-refresh","expires_in":3600}`), nil
+				}
+				_ = lab.forceRefresh("used.json")
+				lab.wantHealth(t, http.StatusServiceUnavailable, "credential_save_failed")
+				if writable {
+					restore()
+				}
+				if _, _, errModify := lab.manager.Modify(context.Background(), "used.json", 0, func(current *auth.Auth) error {
+					sdkauth.SetCredentialDisabled(current, true)
+					return nil
+				}); errModify != nil && writable {
+					t.Fatal(errModify)
+				}
+				restore()
+				deadline := time.Now().Add(30 * time.Second)
+				for ojson.GetBytes(raw, "refresh_token").String() != "new-refresh" {
+					if time.Now().After(deadline) {
+						t.Fatalf("the new credential was not saved: %s", raw)
+					}
+					time.Sleep(50 * time.Millisecond)
+					raw, _ = os.ReadFile(path)
+				}
+				if current, _ := lab.manager.GetByID("used.json"); !current.Disabled {
+					t.Error("the login was enabled again by the save")
+				}
+				store := sdkauth.NewFileTokenStore()
+				store.SetBaseDir(lab.dir)
+				loaded, errList := store.List(context.Background())
+				if errList != nil || len(loaded) != 1 || !loaded[0].Disabled {
+					t.Errorf("after a restart = %+v, %v, want one disabled login", loaded, errList)
+				}
+			})
+		}
+	}
+}
+
 // One login can hold two grants. When the active one is unused and its folder
 // refuses writes, the other grant's unknown outcome must not be blamed on it.
 func TestGPTUnusedGrantIsNotBlamedForTheOtherOne(t *testing.T) {
