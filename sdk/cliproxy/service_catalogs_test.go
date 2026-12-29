@@ -38,7 +38,7 @@ func TestServiceCatalogStartupAndConfigReload(t *testing.T) {
 	originalPath := writeCatalog("original.json", original)
 	first := []byte(`{"devin":[{"id":"devin/sdk-startup-regression","display_name":"SDK startup"}]}`)
 	second := []byte(`{"devin":[{"id":"devin/sdk-reload-regression","display_name":"SDK reload"}]}`)
-	cfg := &config.Config{Models: config.ModelCatalogs{
+	cfg := &config.Config{SDKConfig: config.SDKConfig{ProxyURL: offlineProxyURL(t)}, Models: config.ModelCatalogs{
 		Catalog:      fixture("models.json"),
 		CodexCatalog: fixture("codex_client_models.json"),
 		DevinCatalog: writeCatalog("first.json", first),
