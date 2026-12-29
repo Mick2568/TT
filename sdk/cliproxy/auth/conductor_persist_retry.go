@@ -61,7 +61,7 @@ func (m *Manager) trackPersistResult(ctx context.Context, auth *Auth, fileBefore
 		return
 	}
 	if errPersist == nil {
-		m.forgetPersistRetry(auth.ID)
+		m.settleCredentialSave(auth.ID)
 		return
 	}
 	// Metadata entries are caches and are preempted on purpose.
@@ -152,6 +152,11 @@ func (m *Manager) retryPersist(ctx context.Context, id string) {
 	if !ok {
 		return
 	}
+	if len(previousTokens) > 0 {
+		// Remote stores leave the refreshed credential in the local copy.
+		current, _ := m.GetByID(id)
+		previousTokens = mergePreviousTokens(previousTokens, authMetadataRefreshTokens(current))
+	}
 	outcome, diskMeta := classifyPersistRetryFile(path, failedState, previousTokens)
 	if outcome == persistFileRetryLater {
 		m.backOffPersistRetry(id)
@@ -159,7 +164,7 @@ func (m *Manager) retryPersist(ctx context.Context, id string) {
 	}
 	if outcome == persistFileDrop {
 		log.WithField("auth_id", id).Warn("auth file was removed or replaced; dropping the pending save")
-		m.forgetPersistRetry(id)
+		m.settleCredentialSave(id)
 		return
 	}
 	if outcome == persistFileExternalCredential {
@@ -186,15 +191,7 @@ func (m *Manager) completePersistRetry(ctx context.Context, id string) {
 		m.backOffPersistRetry(id)
 		return
 	}
-	var schedulerSnapshot *Auth
-	if current.CredentialSaveFailed {
-		m.clearCredentialSaveFailedLocked(current)
-		schedulerSnapshot = current.Clone()
-	}
 	m.mu.Unlock()
-	if m.scheduler != nil && schedulerSnapshot != nil {
-		m.scheduler.upsertAuth(schedulerSnapshot)
-	}
 	log.WithField("auth_id", id).Info("persisted auth after an earlier save failure")
 }
 

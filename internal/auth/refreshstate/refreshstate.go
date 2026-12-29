@@ -415,7 +415,8 @@ func (s *Store) RecordRefreshing(family, refreshToken string, at time.Time) erro
 	}
 	_, current := s.currentState(family, refreshToken)
 	if current == StatusRejected || current == StatusRotated {
-		return nil
+		// Another refresh of this grant finished since the caller checked it.
+		return ErrRefreshActive
 	}
 	if current == StatusUnreadable {
 		return errors.New("refresh state unreadable")

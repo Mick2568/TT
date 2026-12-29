@@ -1248,7 +1248,7 @@ func TestManager_Persist_SkipPersistAdvancesWatermarkAndBlocksOlderGeneration(t 
 	}
 
 	// Now simulate the older generation 1 snapshot trying to persist afterwards
-	if errPersist := manager.persist(ctx, gen1Auth); errPersist != nil {
+	if _, errPersist := manager.persist(ctx, gen1Auth); errPersist != nil {
 		t.Fatalf("persist error: %v", errPersist)
 	}
 

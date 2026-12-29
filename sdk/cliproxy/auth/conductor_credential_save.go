@@ -109,32 +109,28 @@ func (m *Manager) pendingCredentialSaveTokens(id string) ([]string, bool) {
 	return append([]string(nil), entry.previousTokens...), true
 }
 
-func (m *Manager) pendingCredentialSaveStatus(id string, incoming *Auth) (bool, bool) {
-	tokens, pending := m.pendingCredentialSaveTokens(id)
+// pendingCredentialSaveStatus reports whether current is still unsaved, and
+// whether the incoming file holds the credential from before its refresh or a
+// copy of it left by our own failed save.
+func (m *Manager) pendingCredentialSaveStatus(incoming, current *Auth) (pending, old, own bool) {
+	tokens, pending := m.pendingCredentialSaveTokens(incoming.ID)
 	if !pending {
-		return false, false
+		return false, false, false
 	}
-	old := matchesPreviousRefreshToken(incoming.Metadata, tokens)
-	return true, old
+	old = matchesPreviousRefreshToken(incoming.Metadata, tokens)
+	return true, old, !old && matchesPreviousRefreshToken(incoming.Metadata, authMetadataRefreshTokens(current))
 }
 
 // persistAuthUpdateLocked records whether a credential-bearing update reached
 // its store. Callers hold m.mu; persistLocked releases it during store I/O.
 func (m *Manager) persistAuthUpdateLocked(ctx context.Context, auth, previous *Auth, mode updateAuthMode) error {
-	hadFailedSave := previous != nil && previous.CredentialSaveFailed
 	if previous != nil {
-		auth.CredentialSaveFailed = hadFailedSave
+		auth.CredentialSaveFailed = previous.CredentialSaveFailed
 	}
 	replaced := replacedRefreshTokens(previous, auth)
 	changedCredential := mode != updateModeReplace && credentialRefreshChanged(previous, auth)
 	errPersist := m.persistLocked(ctx, auth, replaced...)
-	if errPersist == nil {
-		if !shouldSkipPersist(ctx) || !hadFailedSave {
-			auth.CredentialSaveFailed = false
-		}
-		return nil
-	}
-	if hadFailedSave || changedCredential {
+	if errPersist != nil && changedCredential {
 		auth.CredentialSaveFailed = true
 	}
 	return errPersist
@@ -146,9 +142,8 @@ func (m *Manager) loadedCredentialAuth(auth, previous *Auth, now time.Time) *Aut
 	if auth == nil {
 		return nil
 	}
-	pending, oldFile := m.pendingCredentialSaveStatus(auth.ID, auth)
-	if pending {
-		if oldFile && previous != nil {
+	if pending, oldFile, ownFile := m.pendingCredentialSaveStatus(auth, previous); pending {
+		if (oldFile || ownFile) && previous != nil {
 			return previous.Clone()
 		}
 		if !oldFile {
@@ -162,26 +157,39 @@ func (m *Manager) loadedCredentialAuth(auth, previous *Auth, now time.Time) *Aut
 // skipStaleFileSnapshot keeps the in-memory refreshed credential when a
 // watcher event still carries the pre-refresh file content.
 func (m *Manager) skipStaleFileSnapshot(incoming *Auth) bool {
-	pending, oldFile := m.pendingCredentialSaveStatus(incoming.ID, incoming)
-	if !pending {
-		return false
+	current, _ := m.GetByID(incoming.ID)
+	pending, oldFile, ownFile := m.pendingCredentialSaveStatus(incoming, current)
+	if pending && !oldFile && !ownFile {
+		m.settleCredentialSave(incoming.ID)
 	}
-	if oldFile {
-		return true
-	}
-	m.abandonCredentialSave(incoming.ID)
-	return false
+	return oldFile
 }
 
-// abandonCredentialSave drops an unsaved credential in favour of the one its
-// file now carries. Callers hold the mutation gate but not m.mu.
-func (m *Manager) abandonCredentialSave(id string) {
+// settleCredentialSave ends a pending save, because the credential was stored
+// or because its file was replaced, and lets the credential take requests
+// again. Callers hold the mutation gate but not m.mu.
+func (m *Manager) settleCredentialSave(id string) {
 	m.forgetPersistRetry(id)
+	var snapshot *Auth
 	m.mu.Lock()
-	if current := m.auths[id]; current != nil {
+	if current := m.auths[id]; current != nil && current.CredentialSaveFailed {
 		current.CredentialSaveFailed = false
+		if IsCredentialSaveFailedError(current.LastError) {
+			current.LastError = nil
+		}
+		if IsCredentialSaveFailedError(current.RefreshError) {
+			current.RefreshError = nil
+		}
+		// A new generation keeps older scheduler snapshots from restoring the stop.
+		current.Generation++
+		current.UpdatedAt = time.Now()
+		m.notifyAuthChangeLocked(id)
+		snapshot = current.Clone()
 	}
 	m.mu.Unlock()
+	if m.scheduler != nil && snapshot != nil {
+		m.scheduler.upsertAuth(snapshot)
+	}
 }
 
 type persistFileOutcome int
@@ -246,7 +254,7 @@ func classifyPersistRetryFile(path, failedState string, previousTokens []string)
 // carries, as a file event would. Callers hold the mutation gate and run
 // finishAuthUpdate on the result after releasing it.
 func (m *Manager) adoptExternalCredential(ctx context.Context, id string, meta map[string]any) (*Auth, bool) {
-	m.abandonCredentialSave(id)
+	m.settleCredentialSave(id)
 	adopted, ok := m.GetByID(id)
 	if !ok || adopted == nil {
 		return nil, false
@@ -258,16 +266,6 @@ func (m *Manager) adoptExternalCredential(ctx context.Context, id string, meta m
 		return nil, false
 	}
 	return committed, persistCooldown
-}
-
-func (m *Manager) clearCredentialSaveFailedLocked(current *Auth) {
-	if current == nil {
-		return
-	}
-	current.CredentialSaveFailed = false
-	current.Generation++
-	current.UpdatedAt = time.Now()
-	m.notifyAuthChangeLocked(current.ID)
 }
 
 func (m *Manager) flushRefreshStateStores() {
