@@ -663,6 +663,20 @@ func TestAntigravityLoginRequiredModelMatchingAndExclusions(t *testing.T) {
 			}
 		}
 	})
+	t.Run("global_alias_match", func(t *testing.T) {
+		const token = "global-alias-token"
+		h := startRealService(t, nil, map[string]map[string]any{
+			"antigravity.json": authMetadata(t, "antigravity", token, true),
+		}, func(cfg *config.Config) {
+			cfg.OAuthModelAlias = map[string][]config.OAuthModelAlias{
+				"antigravity": {{Name: "gemini-3-flash", Alias: "gemini-chaos"}},
+			}
+		}, func(dir string) { seedRejectedLogin(t, dir, "antigravity", token) })
+		h.assertAllInterfaces(t, "gemini-chaos", http.StatusServiceUnavailable, loginRejectedWireCode)
+		if reply := h.chat("gemini-unconfigured"); reply.status != http.StatusBadRequest {
+			t.Fatalf("unknown name status=%d code=%q, want 400", reply.status, reply.code)
+		}
+	})
 	t.Run("global_exclusion_stays_400", func(t *testing.T) {
 		const token = "global-excluded-token"
 		reply := runChatScenario(t, loginScenario{
