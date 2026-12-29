@@ -280,6 +280,37 @@ func TestOtherUnavailableLoginsAreNotReportedAsRejected(t *testing.T) {
 	}
 }
 
+func TestApplicationRejectedRefreshIsNotLoginRejectedOnEveryInterface(t *testing.T) {
+	for _, provider := range []string{"claude", "antigravity", "google-ultra"} {
+		for _, tc := range []struct {
+			code   string
+			status int
+		}{
+			{"invalid_client", http.StatusUnauthorized},
+			{"unauthorized_client", http.StatusBadRequest},
+		} {
+			t.Run(provider+"/"+tc.code, func(t *testing.T) {
+				err := &coreauth.Error{
+					HTTPStatus: tc.status,
+					Message:    fmt.Sprintf(`token refresh failed with status %d: {"error":%q}`, tc.status, tc.code),
+				}
+				auth := applyRefreshFailure(expiredLogin("app-rejected-"+provider+"-"+tc.code, provider), err)
+				if auth.RefreshError == nil || auth.RefreshError.Code != tc.code {
+					t.Fatalf("RefreshError = %+v, want code %s", auth.RefreshError, tc.code)
+				}
+				for name, got := range askEveryInterface(t, provider, auth) {
+					if got.code == loginRejectedCode {
+						t.Errorf("%s = %+v, must not report application rejection as login rejected", name, got)
+					}
+					if got.calls != 0 {
+						t.Errorf("%s reached executor %d times", name, got.calls)
+					}
+				}
+			})
+		}
+	}
+}
+
 func liveLogin(id, provider string) *coreauth.Auth {
 	auth := expiredLogin(id, provider)
 	auth.Metadata["access_token"] = "live-access"

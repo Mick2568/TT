@@ -166,11 +166,7 @@ func TestFailedWriteRetriesWithBackoffUntilSuccessAndPending(t *testing.T) {
 	}
 	// Wake the retry goroutine that is currently waiting.
 	step <- struct{}{}
-	select {
-	case <-wrote:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for successful retry write")
-	}
+	waitTestSignal(t, wrote, "successful retry write")
 	waitFor(t, func() bool { return !store.Pending(FamilyClaude, token) })
 	if res := store.Check(FamilyClaude, token); res.Status != StatusRejected {
 		t.Fatalf("after persistence check = %+v, want rejected", res)
@@ -246,6 +242,210 @@ func TestClearCancelsRetryAndCloseStopsBackground(t *testing.T) {
 	}
 }
 
+func TestClearDuringRetryWriteDoesNotResurrect(t *testing.T) {
+	dir := t.TempDir()
+	store := ForDir(dir)
+	t.Cleanup(store.Close)
+	const token = "clear-retry-token"
+	path := filepath.Join(dir, StateDirName, Fingerprint(FamilyClaude, token))
+
+	writeEntered := make(chan struct{})
+	releaseWrite := make(chan struct{})
+	writeDone := make(chan struct{})
+	waitStep := make(chan struct{}, 1)
+	var writes atomic.Int32
+	restore := SetHooksForTest(Hooks{
+		Write: func(p string, data []byte, perm os.FileMode) error {
+			if writes.Add(1) == 1 {
+				return errors.New("first write fails")
+			}
+			close(writeEntered)
+			<-releaseWrite
+			errWrite := misc.WriteFileAtomic(p, data, perm)
+			close(writeDone)
+			return errWrite
+		},
+		Wait: func(ctx context.Context, _ time.Duration) bool {
+			select {
+			case <-ctx.Done():
+				return false
+			case <-waitStep:
+				return true
+			}
+		},
+	})
+	defer restore()
+
+	if err := store.RecordRejected(FamilyClaude, token, "invalid_grant", time.Now()); err == nil {
+		t.Fatal("expected first write error")
+	}
+	waitStep <- struct{}{}
+	waitTestSignal(t, writeEntered, "retry write start")
+
+	clearStarted := make(chan struct{})
+	clearDone := make(chan error, 1)
+	go func() {
+		close(clearStarted)
+		clearDone <- store.Clear(FamilyClaude, token)
+	}()
+	<-clearStarted
+	var returnedEarly bool
+	select {
+	case errClear := <-clearDone:
+		returnedEarly = true
+		if errClear != nil {
+			t.Fatalf("Clear error: %v", errClear)
+		}
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(releaseWrite)
+	waitTestSignal(t, writeDone, "retry write finish")
+	if !returnedEarly {
+		waitTestClear(t, clearDone)
+	}
+	if _, errStat := os.Stat(path); !os.IsNotExist(errStat) {
+		t.Fatalf("record reappeared after Clear: stat err = %v", errStat)
+	}
+	if res := store.Check(FamilyClaude, token); res.Status != StatusAbsent {
+		t.Fatalf("Check after Clear = %+v, want absent", res)
+	}
+}
+
+func TestClearDuringFirstWriteDoesNotResurrect(t *testing.T) {
+	dir := t.TempDir()
+	store := ForDir(dir)
+	t.Cleanup(store.Close)
+	const token = "clear-first-write-token"
+	path := filepath.Join(dir, StateDirName, Fingerprint(FamilyGemini, token))
+
+	writeEntered := make(chan struct{})
+	releaseWrite := make(chan struct{})
+	writeDone := make(chan struct{})
+	restore := SetHooksForTest(Hooks{
+		Write: func(p string, data []byte, perm os.FileMode) error {
+			close(writeEntered)
+			<-releaseWrite
+			errWrite := misc.WriteFileAtomic(p, data, perm)
+			close(writeDone)
+			return errWrite
+		},
+	})
+	defer restore()
+
+	recordDone := make(chan error, 1)
+	go func() { recordDone <- store.RecordRejected(FamilyGemini, token, "invalid_grant", time.Now()) }()
+	select {
+	case <-writeEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first write did not start")
+	}
+
+	clearStarted := make(chan struct{})
+	clearDone := make(chan error, 1)
+	go func() {
+		close(clearStarted)
+		clearDone <- store.Clear(FamilyGemini, token)
+	}()
+	<-clearStarted
+	var returnedEarly bool
+	select {
+	case errClear := <-clearDone:
+		returnedEarly = true
+		if errClear != nil {
+			t.Fatalf("Clear error: %v", errClear)
+		}
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(releaseWrite)
+	select {
+	case <-writeDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first write did not finish")
+	}
+	if errRecord := <-recordDone; errRecord != nil {
+		t.Fatalf("RecordRejected error: %v", errRecord)
+	}
+	if !returnedEarly {
+		select {
+		case errClear := <-clearDone:
+			if errClear != nil {
+				t.Fatalf("Clear error: %v", errClear)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("Clear did not finish after write")
+		}
+	}
+	if _, errStat := os.Stat(path); !os.IsNotExist(errStat) {
+		t.Fatalf("record written after Clear: stat err = %v", errStat)
+	}
+	if res := store.Check(FamilyGemini, token); res.Status != StatusAbsent {
+		t.Fatalf("Check after Clear = %+v, want absent", res)
+	}
+}
+
+func TestClearRemoveFailureHidesRecordAndRetries(t *testing.T) {
+	dir := t.TempDir()
+	store := ForDir(dir)
+	t.Cleanup(store.Close)
+	const token = "clear-remove-fails"
+	path := filepath.Join(dir, StateDirName, Fingerprint(FamilyClaude, token))
+	if err := store.RecordRejected(FamilyClaude, token, "invalid_grant", time.Now()); err != nil {
+		t.Fatalf("RecordRejected: %v", err)
+	}
+
+	var removeAttempts atomic.Int32
+	delays := make(chan time.Duration, 4)
+	step := make(chan struct{})
+	restore := SetHooksForTest(Hooks{
+		Remove: func(p string) error {
+			if removeAttempts.Add(1) == 1 {
+				return errors.New("file locked")
+			}
+			return os.Remove(p)
+		},
+		Wait: func(ctx context.Context, delay time.Duration) bool {
+			delays <- delay
+			select {
+			case <-ctx.Done():
+				return false
+			case <-step:
+				return true
+			}
+		},
+	})
+	defer restore()
+
+	if errClear := store.Clear(FamilyClaude, token); errClear == nil {
+		t.Fatal("Clear with failing remove returned nil error")
+	}
+	if store.Pending(FamilyClaude, token) {
+		t.Fatal("Pending = true after Clear; delete retry must not report unsaved write")
+	}
+	if res := store.Check(FamilyClaude, token); res.Status != StatusAbsent {
+		t.Fatalf("Check during pending delete = %+v, want absent", res)
+	}
+	select {
+	case delay := <-delays:
+		if delay != time.Second {
+			t.Fatalf("first delete retry delay = %v, want 1s", delay)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("delete retry did not start")
+	}
+	step <- struct{}{}
+	waitFor(t, func() bool { return removeAttempts.Load() >= 2 })
+	waitFor(t, func() bool {
+		_, errStat := os.Stat(path)
+		return os.IsNotExist(errStat)
+	})
+	if res := store.Check(FamilyClaude, token); res.Status != StatusAbsent {
+		t.Fatalf("Check after delete retry = %+v, want absent", res)
+	}
+	if store.Pending(FamilyClaude, token) {
+		t.Fatal("Pending = true after successful delete retry")
+	}
+}
+
 func TestMemoryOnlyStore(t *testing.T) {
 	store := ForMemory("auth-memory-1")
 	t.Cleanup(store.Close)
@@ -267,6 +467,27 @@ func TestMemoryOnlyStore(t *testing.T) {
 	}
 	if res := store.Check(FamilyGemini, token); res.Status != StatusAbsent {
 		t.Fatalf("memory after clear = %+v", res)
+	}
+}
+
+func waitTestSignal(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+	}
+}
+
+func waitTestClear(t *testing.T, ch <-chan error) {
+	t.Helper()
+	select {
+	case errClear := <-ch:
+		if errClear != nil {
+			t.Fatalf("Clear error: %v", errClear)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Clear did not finish")
 	}
 }
 

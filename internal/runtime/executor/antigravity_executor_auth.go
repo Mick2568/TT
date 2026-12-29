@@ -450,7 +450,7 @@ func (e *AntigravityExecutor) ensureAICodeAccessTokenWithRejectedAndFlags(ctx co
 	// exact verified binding.
 	refreshToken := strings.TrimSpace(metaStringValue(auth.Metadata, "refresh_token"))
 	if refreshToken != "" && auth.RequiresSignIn && auth.RejectedRefreshToken == refreshToken {
-		return "", statusErr{code: http.StatusUnauthorized, msg: "antigravity: OAuth sign-in required", terminalUnauthorized: true}
+		return "", antigravityRejectedGrantError(auth)
 	}
 	var homeFetcher func(ctx context.Context, authIndex, grantScope, observedAccessTokenSHA256, rejectedAICodeTokenSHA256 string) (string, int, error)
 	var authIndex, grantScope, observedAccessTokenSHA256 string
@@ -1233,6 +1233,19 @@ func (e *AntigravityExecutor) refreshToken(ctx context.Context, auth *cliproxyau
 	return e.refreshTokenWithOptions(ctx, auth, requestCtx, true)
 }
 
+func antigravityRejectedGrantError(auth *cliproxyauth.Auth) error {
+	if auth != nil && auth.RefreshError != nil {
+		if kind, _ := cliproxyauth.ClassifyRefreshRejection(auth.Provider, auth.RefreshError); kind == cliproxyauth.RefreshRejectionApplication {
+			status := auth.RefreshError.HTTPStatus
+			if status == 0 {
+				status = http.StatusUnauthorized
+			}
+			return &cliproxyauth.Error{HTTPStatus: status, Message: auth.RefreshError.Message}
+		}
+	}
+	return statusErr{code: http.StatusUnauthorized, msg: "antigravity: OAuth sign-in required", terminalUnauthorized: true}
+}
+
 func antigravityRefreshSingleFlightKey(ctx context.Context, cfg *config.Config, auth *cliproxyauth.Auth, refreshToken string) string {
 	baseKey := "refresh:" + sha256HexTokenFingerprint(refreshToken)
 	if auth != nil && antigravity.IsUnifiedOAuthMetadata(auth.Metadata) {
@@ -1267,7 +1280,7 @@ func (e *AntigravityExecutor) refreshTokenWithOptions(ctx context.Context, auth 
 		return auth, statusErr{code: http.StatusUnauthorized, msg: "missing refresh token", credentialScoped: true}
 	}
 	if auth.RequiresSignIn && auth.RejectedRefreshToken == refreshToken {
-		return auth, statusErr{code: http.StatusUnauthorized, msg: "antigravity: OAuth sign-in required", terminalUnauthorized: true}
+		return auth, antigravityRejectedGrantError(auth)
 	}
 	if ctx == nil {
 		ctx = context.Background()

@@ -408,19 +408,26 @@ func ClearCredentialRefreshState(auth *Auth) {
 	ClearCredentialRefreshStateFor(auth.Provider, auth, authRefreshToken(auth))
 }
 
-func hasRecordedRefreshRejection(auth *Auth) bool {
+func refreshRejectionRecordStatus(auth *Auth) refreshstate.Status {
 	if auth == nil {
-		return false
+		return refreshstate.StatusAbsent
 	}
 	family, ok := refreshstate.FamilyForProvider(auth.Provider)
 	if !ok {
-		return false
+		return refreshstate.StatusAbsent
 	}
 	token := authRefreshToken(auth)
 	if strings.TrimSpace(token) == "" {
-		return false
+		return refreshstate.StatusAbsent
 	}
-	return CredentialRefreshStateStore(auth).Check(family, token).Status == refreshstate.StatusRejected
+	return CredentialRefreshStateStore(auth).Check(family, token).Status
+}
+
+func keepSameRejectedRefresh(updated *Auth, sameRejected bool) bool {
+	if !sameRejected || !managedRefreshProvider(updated.Provider) {
+		return sameRejected
+	}
+	return refreshRejectionRecordStatus(updated) != refreshstate.StatusAbsent
 }
 
 // ApplyRecordedRefreshRejection applies the persisted rejection state to an

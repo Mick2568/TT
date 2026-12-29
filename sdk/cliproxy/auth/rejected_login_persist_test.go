@@ -3,10 +3,13 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,6 +47,7 @@ func (e *rejManagerExecutor) Refresh(_ context.Context, auth *Auth) (*Auth, erro
 	accept := e.accept
 	e.mu.Unlock()
 	if errRefresh != nil {
+		RecordCredentialRefreshRejectionFor(auth.Provider, auth, authRefreshToken(auth), errRefresh)
 		return nil, errRefresh
 	}
 	if accept {
@@ -411,96 +415,274 @@ func TestExplicitRejectionFollowedByTransientFailureStaysRejected(t *testing.T) 
 	}
 }
 
-func TestFailedRecordWriteStopsAndRetriesAndRestartForgetsForGemini(t *testing.T) {
-	restore := refreshstate.SetHooksForTest(refreshstate.Hooks{
+func installFailingRefreshStateWrite() func() {
+	return refreshstate.SetHooksForTest(refreshstate.Hooks{
 		Write: func(string, []byte, os.FileMode) error { return errors.New("simulated disk full") },
 		Wait: func(ctx context.Context, _ time.Duration) bool {
 			<-ctx.Done()
 			return false
 		},
 	})
-	defer restore()
+}
 
-	t.Run("stops_and_reports_pending", func(t *testing.T) {
-		dir := t.TempDir()
-		provider := "claude"
-		token := "unpersisted-token"
-		exec := &rejManagerExecutor{
-			id:         provider,
-			refreshErr: &Error{HTTPStatus: http.StatusBadRequest, Message: `token refresh failed with status 400: {"error":"invalid_grant"}`},
-		}
-		m := NewManager(nil, &RoundRobinSelector{}, nil)
-		m.RegisterExecutor(exec)
-		auth := rejManagerAuth(dir, provider, token, true)
-		if _, errReg := m.Register(context.Background(), auth); errReg != nil {
-			t.Fatal(errReg)
-		}
-		if _, errRefresh := m.refreshAuthForRequest(context.Background(), auth.ID, ""); errRefresh == nil {
-			t.Fatal("expected rejection error")
+func TestFailedRecordWriteStopsAndReportsPending(t *testing.T) {
+	defer installFailingRefreshStateWrite()()
+	dir := t.TempDir()
+	provider := "claude"
+	token := "unpersisted-token"
+	exec := &rejManagerExecutor{
+		id:         provider,
+		refreshErr: &Error{HTTPStatus: http.StatusBadRequest, Message: `token refresh failed with status 400: {"error":"invalid_grant"}`},
+	}
+	m := NewManager(nil, &RoundRobinSelector{}, nil)
+	m.RegisterExecutor(exec)
+	auth := rejManagerAuth(dir, provider, token, true)
+	if _, errReg := m.Register(context.Background(), auth); errReg != nil {
+		t.Fatal(errReg)
+	}
+	if _, errRefresh := m.refreshAuthForRequest(context.Background(), auth.ID, ""); errRefresh == nil {
+		t.Fatal("expected rejection error")
+	}
+	cur, _ := m.GetByID(auth.ID)
+	if cur == nil || !cur.RequiresSignIn || !cur.Unavailable {
+		t.Fatalf("failed record still must stop credential: %+v", cur)
+	}
+	family, _ := refreshstate.FamilyForProvider(provider)
+	store := refreshstate.ForDir(dir)
+	defer store.Close()
+	if res := store.Check(family, token); res.Status != refreshstate.StatusRejected {
+		t.Fatalf("memory rejection not visible: %+v", res)
+	}
+	if !store.Pending(family, token) {
+		t.Fatal("Pending = false for failed record write")
+	}
+	if _, errForce := m.ForceRefreshAuth(context.Background(), auth.ID); errForce == nil {
+		t.Fatal("force refresh with pending rejection returned nil error")
+	}
+	if got := exec.Calls(); got != 1 {
+		t.Fatalf("refresh calls = %d, want 1", got)
+	}
+}
+
+func TestFailedRecordWriteGeminiRestartRetriesOnce(t *testing.T) {
+	defer installFailingRefreshStateWrite()()
+	dir := t.TempDir()
+	provider := "antigravity"
+	token := "gemini-unpersisted"
+	exec := &rejManagerExecutor{
+		id:         provider,
+		refreshErr: &Error{HTTPStatus: http.StatusBadRequest, Message: `token refresh failed with status 400: {"error":"invalid_grant"}`},
+	}
+	m := NewManager(nil, &RoundRobinSelector{}, nil)
+	m.RegisterExecutor(exec)
+	auth := rejManagerAuth(dir, provider, token, true)
+	if _, errReg := m.Register(context.Background(), auth); errReg != nil {
+		t.Fatal(errReg)
+	}
+	if _, errRefresh := m.refreshAuthForRequest(context.Background(), auth.ID, ""); errRefresh == nil {
+		t.Fatal("expected rejection error")
+	}
+	family, _ := refreshstate.FamilyForProvider(provider)
+	if !refreshstate.ForDir(dir).Pending(family, token) {
+		t.Fatal("Pending = false before simulated restart")
+	}
+	// Simulate process restart: drop the in-process store, leaving no file on disk.
+	refreshstate.ForDir(dir).Close()
+
+	exec2 := &rejManagerExecutor{id: provider, accept: true}
+	m2 := NewManager(nil, &RoundRobinSelector{}, nil)
+	m2.RegisterExecutor(exec2)
+	auth2 := rejManagerAuth(dir, provider, token, true)
+	if _, errReg := m2.Register(context.Background(), auth2); errReg != nil {
+		t.Fatal(errReg)
+	}
+	cur, _ := m2.GetByID(auth2.ID)
+	if cur != nil && cur.RequiresSignIn {
+		t.Fatalf("restart without record unexpectedly kept rejection: %+v", cur)
+	}
+	if _, errForce := m2.ForceRefreshAuth(context.Background(), auth2.ID); errForce != nil {
+		t.Fatalf("restart retry failed: %v", errForce)
+	}
+	if got := exec2.Calls(); got != 1 {
+		t.Fatalf("gemini restart retry calls = %d, want at most 1", got)
+	}
+}
+
+func runApplicationRejectionCase(t *testing.T, provider, code string) {
+	t.Helper()
+	dir := t.TempDir()
+	token := "manager-app-" + provider + "-" + code
+	status := http.StatusBadRequest
+	if code == "invalid_client" {
+		status = http.StatusUnauthorized
+	}
+	message := fmt.Sprintf(`token refresh failed with status %d: {"error":%q}`, status, code)
+	exec := &rejManagerExecutor{id: provider, refreshErr: &Error{HTTPStatus: status, Message: message}}
+	m := NewManager(nil, &RoundRobinSelector{}, nil)
+	m.RegisterExecutor(exec)
+	auth := rejManagerAuth(dir, provider, token, true)
+	if _, errReg := m.Register(context.Background(), auth); errReg != nil {
+		t.Fatalf("Register: %v", errReg)
+	}
+	for i := 0; i < 3; i++ {
+		if _, errForce := m.ForceRefreshAuth(context.Background(), auth.ID); errForce == nil {
+			t.Fatalf("force %d returned nil error", i+1)
 		}
 		cur, _ := m.GetByID(auth.ID)
-		if cur == nil || !cur.RequiresSignIn || !cur.Unavailable {
-			t.Fatalf("failed record still must stop credential: %+v", cur)
+		if cur == nil || cur.RefreshError == nil || cur.RefreshError.Code != code || !strings.Contains(cur.RefreshError.Message, code) {
+			t.Fatalf("force %d state = %+v", i+1, cur)
 		}
-		family, _ := refreshstate.FamilyForProvider(provider)
-		store := refreshstate.ForDir(dir)
-		defer store.Close()
-		if res := store.Check(family, token); res.Status != refreshstate.StatusRejected {
-			t.Fatalf("memory rejection not visible: %+v", res)
+		if isLoginRejected(cur, time.Now()) {
+			t.Fatalf("force %d became login rejected: %+v", i+1, cur)
 		}
-		if !store.Pending(family, token) {
-			t.Fatal("Pending = false for failed record write")
+		if m.shouldRefresh(cur, time.Now().Add(2*time.Hour)) {
+			t.Fatalf("force %d application rejection scheduled for refresh", i+1)
 		}
-		if _, errForce := m.ForceRefreshAuth(context.Background(), auth.ID); errForce == nil {
-			t.Fatal("force refresh with pending rejection returned nil error")
-		}
-		if got := exec.Calls(); got != 1 {
-			t.Fatalf("refresh calls = %d, want 1", got)
-		}
-	})
+	}
+	if _, errStat := os.Stat(filepath.Join(dir, ".refresh-state")); !os.IsNotExist(errStat) {
+		t.Fatalf("application rejection created refresh-state, stat err = %v", errStat)
+	}
+	accepting := &rejManagerExecutor{id: provider, accept: true}
+	m2 := NewManager(nil, &RoundRobinSelector{}, nil)
+	m2.RegisterExecutor(accepting)
+	if _, errReg := m2.Register(context.Background(), rejManagerAuth(dir, provider, token, true)); errReg != nil {
+		t.Fatalf("restart Register: %v", errReg)
+	}
+	cur2, _ := m2.GetByID(auth.ID)
+	if cur2 != nil && cur2.RequiresSignIn {
+		t.Fatalf("restart kept application rejection: %+v", cur2)
+	}
+	if _, errForce := m2.ForceRefreshAuth(context.Background(), auth.ID); errForce != nil {
+		t.Fatalf("restart force: %v", errForce)
+	}
+	if accepting.Calls() != 1 {
+		t.Fatalf("restart refresh calls = %d, want 1", accepting.Calls())
+	}
+}
 
-	t.Run("gemini_restart_before_write_retries_once", func(t *testing.T) {
-		dir := t.TempDir()
-		provider := "antigravity"
-		token := "gemini-unpersisted"
-		exec := &rejManagerExecutor{
-			id:         provider,
-			refreshErr: &Error{HTTPStatus: http.StatusBadRequest, Message: `token refresh failed with status 400: {"error":"invalid_grant"}`},
+func TestApplicationRejectionStopsWithoutRecordAndRetriesAfterRestart(t *testing.T) {
+	for _, provider := range []string{"claude", "antigravity", "google-ultra"} {
+		for _, code := range []string{"invalid_client", "unauthorized_client"} {
+			t.Run(provider+"/"+code, func(t *testing.T) {
+				runApplicationRejectionCase(t, provider, code)
+			})
 		}
-		m := NewManager(nil, &RoundRobinSelector{}, nil)
-		m.RegisterExecutor(exec)
-		auth := rejManagerAuth(dir, provider, token, true)
-		if _, errReg := m.Register(context.Background(), auth); errReg != nil {
-			t.Fatal(errReg)
-		}
-		if _, errRefresh := m.refreshAuthForRequest(context.Background(), auth.ID, ""); errRefresh == nil {
-			t.Fatal("expected rejection error")
-		}
-		family, _ := refreshstate.FamilyForProvider(provider)
-		if !refreshstate.ForDir(dir).Pending(family, token) {
-			t.Fatal("Pending = false before simulated restart")
-		}
-		// Simulate process restart: drop the in-process store, leaving no file on disk.
-		refreshstate.ForDir(dir).Close()
+	}
+}
 
-		exec2 := &rejManagerExecutor{id: provider, accept: true}
-		m2 := NewManager(nil, &RoundRobinSelector{}, nil)
-		m2.RegisterExecutor(exec2)
-		auth2 := rejManagerAuth(dir, provider, token, true)
-		if _, errReg := m2.Register(context.Background(), auth2); errReg != nil {
-			t.Fatal(errReg)
-		}
-		cur, _ := m2.GetByID(auth2.ID)
-		if cur != nil && cur.RequiresSignIn {
-			t.Fatalf("restart without record unexpectedly kept rejection: %+v", cur)
-		}
-		if _, errForce := m2.ForceRefreshAuth(context.Background(), auth2.ID); errForce != nil {
-			t.Fatalf("restart retry failed: %v", errForce)
-		}
-		if got := exec2.Calls(); got != 1 {
-			t.Fatalf("gemini restart retry calls = %d, want at most 1", got)
-		}
+func TestUnreadableRecordUpdateKeepsRejection(t *testing.T) {
+	dir := t.TempDir()
+	provider := "claude"
+	token := "unreadable-update-token"
+	seedRejectedRecord(t, dir, provider, token, "invalid_grant")
+	exec := &rejManagerExecutor{id: provider, accept: true}
+	m := NewManager(nil, &RoundRobinSelector{}, nil)
+	m.RegisterExecutor(exec)
+	auth := rejManagerAuth(dir, provider, token, true)
+	if _, err := m.Register(context.Background(), auth); err != nil {
+		t.Fatal(err)
+	}
+	restore := refreshstate.SetHooksForTest(refreshstate.Hooks{
+		Read: func(string) ([]byte, error) { return nil, errors.New("simulated read failure") },
 	})
+	defer restore()
+	updated := auth.Clone()
+	updated.Metadata["access_token"] = "changed-access-token"
+	if _, err := m.Update(context.Background(), updated); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	cur, _ := m.GetByID(auth.ID)
+	if cur == nil || !cur.RequiresSignIn || cur.RejectedRefreshToken != token || cur.RefreshError == nil {
+		t.Fatalf("unreadable update cleared rejection: %+v", cur)
+	}
+}
+
+func TestUnreadableRefreshStateBackgroundLoopReadsBounded(t *testing.T) {
+	dir := t.TempDir()
+	provider := "claude"
+	token := "unreadable-loop-token"
+	var reads atomic.Int32
+	readCh := make(chan struct{}, 128)
+	restore := refreshstate.SetHooksForTest(refreshstate.Hooks{
+		Read: func(string) ([]byte, error) {
+			reads.Add(1)
+			select {
+			case readCh <- struct{}{}:
+			default:
+			}
+			return nil, errors.New("simulated read failure")
+		},
+	})
+	defer restore()
+	exec := &rejManagerExecutor{id: provider, accept: true}
+	m := NewManager(nil, &RoundRobinSelector{}, nil)
+	m.RegisterExecutor(exec)
+	auth := rejManagerAuth(dir, provider, token, true)
+	if _, err := m.Register(context.Background(), auth); err != nil {
+		t.Fatal(err)
+	}
+	for len(readCh) > 0 {
+		<-readCh
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.StartAutoRefresh(ctx, 5*time.Millisecond)
+	defer m.StopAutoRefresh()
+	select {
+	case <-readCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("auto refresh did not read refresh state")
+	}
+	first := reads.Load()
+	select {
+	case <-time.After(150 * time.Millisecond):
+	case <-ctx.Done():
+	}
+	if extra := reads.Load() - first; extra > 1 {
+		t.Fatalf("unreadable state read %d more times during 150ms; want bounded", extra)
+	}
+	cur, _ := m.GetByID(auth.ID)
+	if cur == nil || cur.RequiresSignIn || hasUnauthorizedAuthFailure(cur) || isLoginRejected(cur, time.Now()) {
+		t.Fatalf("unreadable state changed account to sign-in required: %+v", cur)
+	}
+	if cur.NextRefreshAfter.Before(time.Now().Add(4 * time.Minute)) {
+		t.Fatalf("NextRefreshAfter = %v, want transient backoff", cur.NextRefreshAfter)
+	}
+	if exec.Calls() != 0 {
+		t.Fatalf("refresh executor calls = %d, want 0", exec.Calls())
+	}
+}
+
+func TestExecutionRefreshUnreadableStateBacksOff(t *testing.T) {
+	dir := t.TempDir()
+	provider := "claude"
+	token := "execution-unreadable-token"
+	m := NewManager(nil, &RoundRobinSelector{}, nil)
+	registered, err := m.Register(context.Background(), rejManagerAuth(dir, provider, token, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now()
+	ctx := m.withExecutionAuthRefresh(context.Background(), executionAuthRefreshOptions{})
+	_, errRefresh := RefreshExecutionAuth(ctx, registered.Clone(), func(context.Context, *Auth) (*Auth, error) {
+		return nil, ErrRefreshStateUnreadable
+	})
+	if errRefresh == nil {
+		t.Fatal("expected unreadable error")
+	}
+	cur, _ := m.GetByID(registered.ID)
+	if cur == nil || cur.RequiresSignIn || hasUnauthorizedAuthFailure(cur) || isLoginRejected(cur, time.Now()) {
+		t.Fatalf("unreadable execution refresh set sign-in state: %+v", cur)
+	}
+	if cur.RefreshError == nil {
+		t.Fatal("RefreshError = nil, want transient failure recorded")
+	}
+	if !cur.NextRefreshAfter.After(before.Add(4 * time.Minute)) {
+		t.Fatalf("NextRefreshAfter = %v, want transient backoff", cur.NextRefreshAfter)
+	}
+	if _, errStat := os.Stat(filepath.Join(dir, ".refresh-state")); !os.IsNotExist(errStat) {
+		t.Fatalf("unreadable execution refresh created refresh-state: %v", errStat)
+	}
 }
 
 func TestDisableThenEnableKeepsRecordedRejection(t *testing.T) {

@@ -323,6 +323,9 @@ func TestNonRejectionResponsesDoNotRecordAndRecover(t *testing.T) {
 		{"account_on_hold", rejMode{status: http.StatusBadRequest, body: `{"error":"invalid_grant","error_description":"account_on_hold","error_uri":"https://claude.ai/restricted?ref=1"}`}},
 		{"tos_violation", rejMode{status: http.StatusForbidden, body: `{"error":{"code":403,"status":"PERMISSION_DENIED","message":"blocked","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"TOS_VIOLATION"}]}}`}},
 		{"invalid_client", rejMode{status: http.StatusBadRequest, body: `{"error":"invalid_client"}`}},
+		{"invalid_client_401", rejMode{status: http.StatusUnauthorized, body: `{"error":"invalid_client"}`}},
+		{"unauthorized_client", rejMode{status: http.StatusBadRequest, body: `{"error":"unauthorized_client"}`}},
+		{"unauthorized_client_401", rejMode{status: http.StatusUnauthorized, body: `{"error":"unauthorized_client"}`}},
 	}
 	for _, provider := range []string{"claude", "antigravity", "google-ultra"} {
 		for _, tc := range cases {

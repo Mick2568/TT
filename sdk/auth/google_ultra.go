@@ -382,6 +382,20 @@ func GoogleUltraRefreshToken(auth *coreauth.Auth) string {
 	return ""
 }
 
+func prepareGoogleUltraRefresh(cfg *config.Config, auth *coreauth.Auth, httpClient *http.Client, tokenURL string) (*googleultra.DPoPConfig, *googleultra.GoogleUltraAuth) {
+	dpopCfg := googleultra.ExtractDPoPConfig(auth.Metadata)
+	if dpopCfg == nil {
+		if ts, ok := auth.Storage.(*googleultra.GoogleUltraTokenStorage); ok && ts != nil && ts.DPoP != nil {
+			dpopCfg = ts.DPoP
+		}
+	}
+	authSvc := googleultra.NewGoogleUltraAuth(cfg, httpClient)
+	if strings.TrimSpace(tokenURL) != "" {
+		authSvc.SetTokenURL(tokenURL)
+	}
+	return dpopCfg, authSvc
+}
+
 // RefreshGoogleUltra rotates the device-bound grant, preserving the key and
 // adopting the new server nonce. An empty tokenURL uses the provider default.
 func RefreshGoogleUltra(ctx context.Context, cfg *config.Config, auth *coreauth.Auth, httpClient *http.Client, tokenURL string) (*coreauth.Auth, error) {
@@ -392,17 +406,7 @@ func RefreshGoogleUltra(ctx context.Context, cfg *config.Config, auth *coreauth.
 	if errState := checkCredentialRefreshAllowed("google-ultra", auth, refreshToken); errState != nil {
 		return nil, errState
 	}
-	dpopCfg := googleultra.ExtractDPoPConfig(auth.Metadata)
-	if dpopCfg == nil {
-		if ts, ok := auth.Storage.(*googleultra.GoogleUltraTokenStorage); ok && ts != nil && ts.DPoP != nil {
-			dpopCfg = ts.DPoP
-		}
-	}
-
-	authSvc := googleultra.NewGoogleUltraAuth(cfg, httpClient)
-	if strings.TrimSpace(tokenURL) != "" {
-		authSvc.SetTokenURL(tokenURL)
-	}
+	dpopCfg, authSvc := prepareGoogleUltraRefresh(cfg, auth, httpClient, tokenURL)
 	tokenResp, errRefresh := authSvc.RefreshTokens(ctx, refreshToken, dpopCfg)
 	if errRefresh != nil {
 		recordCredentialRefreshRejection("google-ultra", auth, refreshToken, errRefresh)

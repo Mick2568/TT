@@ -211,34 +211,34 @@ func TestLoginSaveClearsRecordButUploadDoesNotAndDeleteClears(t *testing.T) {
 			t.Fatalf("uploaded old file did not keep rejection state: %+v", cur)
 		}
 	})
+}
 
-	t.Run("delete_clears_record", func(t *testing.T) {
-		for _, tc := range []struct {
-			name, provider, token, fileName string
-		}{
-			{"claude", "claude", "delete-claude-token", "claude-delete.json"},
-			{"antigravity", "antigravity", "delete-gemini-token", "antigravity-delete.json"},
-			{"google-ultra", "google-ultra", "delete-google-ultra-token", "google-ultra-delete.json"},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				dir := t.TempDir()
-				recordPath := seedMgmtRecord(t, dir, tc.provider, tc.token)
-				path := filepath.Join(dir, tc.fileName)
-				content := `{"type":"` + tc.provider + `","access_token":"a","refresh_token":"` + tc.token + `"}`
-				if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				h := newDeleteTestHandler(dir)
-				rec := runDeleteAuthFile(h, "/v0/management/auth-files?name="+tc.fileName)
-				if rec.Code != http.StatusOK {
-					t.Fatalf("delete status = %d body=%s", rec.Code, rec.Body.String())
-				}
-				if _, errStat := os.Stat(recordPath); !os.IsNotExist(errStat) {
-					t.Fatalf("delete did not clear record, stat err = %v", errStat)
-				}
-			})
-		}
-	})
+func TestDeleteAuthFileClearsRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name, provider, token, fileName string
+	}{
+		{"claude", "claude", "delete-claude-token", "claude-delete.json"},
+		{"antigravity", "antigravity", "delete-gemini-token", "antigravity-delete.json"},
+		{"google-ultra", "google-ultra", "delete-google-ultra-token", "google-ultra-delete.json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			recordPath := seedMgmtRecord(t, dir, tc.provider, tc.token)
+			path := filepath.Join(dir, tc.fileName)
+			content := `{"type":"` + tc.provider + `","access_token":"a","refresh_token":"` + tc.token + `"}`
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			h := newDeleteTestHandler(dir)
+			rec := runDeleteAuthFile(h, "/v0/management/auth-files?name="+tc.fileName)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("delete status = %d body=%s", rec.Code, rec.Body.String())
+			}
+			if _, errStat := os.Stat(recordPath); !os.IsNotExist(errStat) {
+				t.Fatalf("delete did not clear record, stat err = %v", errStat)
+			}
+		})
+	}
 }
 
 func TestManagementV8EntryShowsSignInForRecordedRejection(t *testing.T) {

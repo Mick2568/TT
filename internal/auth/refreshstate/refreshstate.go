@@ -154,8 +154,10 @@ func normalizeCode(code string) string {
 type Store struct {
 	dir        string
 	mu         sync.Mutex
+	ioMu       sync.Mutex
 	memory     map[string]string
 	pending    map[string]*pendingRecord
+	clears     map[string]*pendingClear
 	closed     bool
 	ctx        context.Context
 	cancel     context.CancelFunc
@@ -165,6 +167,10 @@ type Store struct {
 type pendingRecord struct {
 	code   string
 	at     time.Time
+	cancel context.CancelFunc
+}
+
+type pendingClear struct {
 	cancel context.CancelFunc
 }
 
@@ -210,6 +216,7 @@ func newStore(key string, persistent bool) *Store {
 		cancel:  cancel,
 		memory:  make(map[string]string),
 		pending: make(map[string]*pendingRecord),
+		clears:  make(map[string]*pendingClear),
 	}
 	if persistent && key != "" {
 		store.dir = key
@@ -242,6 +249,10 @@ func (s *Store) Check(family, refreshToken string) CheckResult {
 		code := entry.code
 		s.mu.Unlock()
 		return CheckResult{Status: StatusRejected, Code: normalizeCode(code)}
+	}
+	if s.clears[fingerprint] != nil {
+		s.mu.Unlock()
+		return CheckResult{Status: StatusAbsent}
 	}
 	dir := s.dir
 	s.mu.Unlock()
@@ -315,30 +326,52 @@ func (s *Store) RecordRejected(family, refreshToken, code string, at time.Time) 
 		s.mu.Unlock()
 		return nil
 	}
-	dir := s.dir
-	closed := s.closed
-	s.mu.Unlock()
-	if closed {
+	if s.closed {
+		s.mu.Unlock()
 		return errors.New("refresh state store is closed")
 	}
-	h := currentHooks()
-	errWrite := h.Write(filepath.Join(dir, StateDirName, fingerprint), encodeRecord(code, at), 0o600)
-	if errWrite == nil {
+	var cancelClear context.CancelFunc
+	if entry := s.clears[fingerprint]; entry != nil {
+		cancelClear = entry.cancel
+		delete(s.clears, fingerprint)
+	}
+	entry := &pendingRecord{code: code, at: at}
+	s.pending[fingerprint] = entry
+	s.mu.Unlock()
+	if cancelClear != nil {
+		cancelClear()
+	}
+	s.ioMu.Lock()
+	s.mu.Lock()
+	active := s.pending[fingerprint] == entry && !s.closed
+	s.mu.Unlock()
+	if !active {
+		s.ioMu.Unlock()
 		return nil
 	}
-	s.startRetry(fingerprint, code, at)
+	errWrite := currentHooks().Write(s.path(fingerprint), encodeRecord(code, at), 0o600)
+	if errWrite == nil {
+		s.mu.Lock()
+		if s.pending[fingerprint] == entry {
+			delete(s.pending, fingerprint)
+		}
+		s.mu.Unlock()
+		s.ioMu.Unlock()
+		return nil
+	}
+	s.ioMu.Unlock()
+	s.startRetry(fingerprint, entry)
 	return errWrite
 }
 
-func (s *Store) startRetry(fingerprint, code string, at time.Time) {
+func (s *Store) startRetry(fingerprint string, entry *pendingRecord) {
 	s.mu.Lock()
-	if s.closed || s.pending[fingerprint] != nil {
+	if s.closed || s.pending[fingerprint] != entry || entry.cancel != nil {
 		s.mu.Unlock()
 		return
 	}
 	entryCtx, cancel := context.WithCancel(s.ctx)
-	entry := &pendingRecord{code: code, at: at, cancel: cancel}
-	s.pending[fingerprint] = entry
+	entry.cancel = cancel
 	s.retryGroup.Add(1)
 	s.mu.Unlock()
 	go s.retryLoop(entryCtx, fingerprint, entry)
@@ -351,22 +384,26 @@ func (s *Store) retryLoop(ctx context.Context, fingerprint string, entry *pendin
 		if !currentHooks().Wait(ctx, delay) {
 			return
 		}
+		s.ioMu.Lock()
 		s.mu.Lock()
-		if s.pending[fingerprint] != entry {
+		if s.pending[fingerprint] != entry || s.closed {
 			s.mu.Unlock()
+			s.ioMu.Unlock()
 			return
 		}
-		dir := s.dir
 		code, at := entry.code, entry.at
 		s.mu.Unlock()
-		if errWrite := currentHooks().Write(filepath.Join(dir, StateDirName, fingerprint), encodeRecord(code, at), 0o600); errWrite == nil {
+		errWrite := currentHooks().Write(s.path(fingerprint), encodeRecord(code, at), 0o600)
+		if errWrite == nil {
 			s.mu.Lock()
 			if s.pending[fingerprint] == entry {
 				delete(s.pending, fingerprint)
 			}
 			s.mu.Unlock()
+			s.ioMu.Unlock()
 			return
 		}
+		s.ioMu.Unlock()
 		delay *= 2
 		if delay > retryMaxDelay {
 			delay = retryMaxDelay
@@ -400,18 +437,86 @@ func (s *Store) Clear(family, refreshToken string) error {
 		delete(s.pending, fingerprint)
 	}
 	dir := s.dir
+	if dir == "" {
+		s.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+		return nil
+	}
+	var oldCancel context.CancelFunc
+	if old := s.clears[fingerprint]; old != nil {
+		oldCancel = old.cancel
+	}
+	clearEntry := &pendingClear{}
+	s.clears[fingerprint] = clearEntry
 	s.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
-	if dir == "" {
+	if oldCancel != nil {
+		oldCancel()
+	}
+	errRemove := s.removeIfClearing(fingerprint, clearEntry)
+	if errRemove != nil {
+		s.startClearRetry(fingerprint, clearEntry)
+	}
+	return errRemove
+}
+
+func (s *Store) removeIfClearing(fingerprint string, entry *pendingClear) error {
+	s.ioMu.Lock()
+	defer s.ioMu.Unlock()
+	s.mu.Lock()
+	active := s.clears[fingerprint] == entry
+	dir := s.dir
+	s.mu.Unlock()
+	if !active {
 		return nil
 	}
 	errRemove := currentHooks().Remove(filepath.Join(dir, StateDirName, fingerprint))
 	if errors.Is(errRemove, os.ErrNotExist) {
-		return nil
+		errRemove = nil
+	}
+	if errRemove == nil {
+		s.mu.Lock()
+		if s.clears[fingerprint] == entry {
+			delete(s.clears, fingerprint)
+		}
+		s.mu.Unlock()
 	}
 	return errRemove
+}
+
+func (s *Store) startClearRetry(fingerprint string, entry *pendingClear) {
+	s.mu.Lock()
+	if s.closed || s.clears[fingerprint] != entry || entry.cancel != nil {
+		s.mu.Unlock()
+		return
+	}
+	entryCtx, cancel := context.WithCancel(s.ctx)
+	entry.cancel = cancel
+	s.retryGroup.Add(1)
+	s.mu.Unlock()
+	go s.retryClearLoop(entryCtx, fingerprint, entry)
+}
+
+func (s *Store) retryClearLoop(ctx context.Context, fingerprint string, entry *pendingClear) {
+	defer s.retryGroup.Done()
+	delay := retryInitialDelay
+	for {
+		if !currentHooks().Wait(ctx, delay) {
+			return
+		}
+		errRemove := s.removeIfClearing(fingerprint, entry)
+		if errRemove == nil {
+			return
+		}
+		delay *= 2
+		if delay > retryMaxDelay {
+			delay = retryMaxDelay
+		}
+	}
 }
 
 // Close stops background retries for this store.

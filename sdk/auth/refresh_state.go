@@ -6,6 +6,38 @@ import (
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
+type cachedRefreshRejectionError struct {
+	err *coreauth.Error
+}
+
+func (e cachedRefreshRejectionError) Error() string {
+	if e.err == nil {
+		return ""
+	}
+	return e.err.Message
+}
+
+func (e cachedRefreshRejectionError) ErrorCode() string {
+	if e.err == nil {
+		return ""
+	}
+	return e.err.Code
+}
+
+func (e cachedRefreshRejectionError) StatusCode() int {
+	if e.err == nil {
+		return 0
+	}
+	return e.err.HTTPStatus
+}
+
+func (e cachedRefreshRejectionError) Unwrap() error {
+	if e.err == nil {
+		return nil
+	}
+	return e.err
+}
+
 func checkCredentialRefreshAllowed(provider string, auth *coreauth.Auth, refreshToken string) error {
 	if errRecord := coreauth.CheckCredentialRefreshStateFor(provider, auth, refreshToken); errRecord != nil {
 		return errRecord
@@ -17,7 +49,7 @@ func checkCredentialRefreshAllowed(provider string, auth *coreauth.Auth, refresh
 		return nil
 	}
 	if auth.RefreshError != nil {
-		return auth.RefreshError.Clone()
+		return cachedRefreshRejectionError{err: auth.RefreshError}
 	}
 	return coreauth.RecordedRefreshRejectionError(provider, "unauthorized")
 }

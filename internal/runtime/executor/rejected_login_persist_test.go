@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -147,7 +148,6 @@ func TestExecutorRejectionRecordsAndStopsNextAttempt(t *testing.T) {
 			t.Fatalf("claude refresher calls = %d, want 1", calls.Load())
 		}
 	})
-
 	t.Run("antigravity", func(t *testing.T) {
 		dir := t.TempDir()
 		const token = "record-antigravity"
@@ -202,4 +202,182 @@ func TestExecutorRejectionRecordsAndStopsNextAttempt(t *testing.T) {
 			t.Fatalf("google-ultra token endpoint calls = %d, want 1", calls.Load())
 		}
 	})
+}
+
+type appRejectionCase struct {
+	code   string
+	status int
+}
+
+var appRejectionCases = []appRejectionCase{
+	{code: "invalid_client", status: http.StatusUnauthorized},
+	{code: "unauthorized_client", status: http.StatusBadRequest},
+}
+
+func assertApplicationRefreshLoop(ctx context.Context, t *testing.T, manager *cliproxyauth.Manager, authID, wantCode string) {
+	t.Helper()
+	var firstMessage string
+	for i := 0; i < 3; i++ {
+		if _, errForce := manager.ForceRefreshAuth(ctx, authID); errForce == nil {
+			t.Fatalf("force %d returned nil error", i+1)
+		}
+		cur, _ := manager.GetByID(authID)
+		if cur == nil || cur.RefreshError == nil || cur.RefreshError.Code != wantCode || !strings.Contains(cur.RefreshError.Message, wantCode) {
+			t.Fatalf("force %d state = %+v, want error code %s", i+1, cur, wantCode)
+		}
+		if i == 0 {
+			firstMessage = cur.RefreshError.Message
+		} else if cur.RefreshError.Message != firstMessage {
+			t.Fatalf("force %d message = %q, want unchanged %q", i+1, cur.RefreshError.Message, firstMessage)
+		}
+	}
+}
+
+func TestAntigravityApplicationRejectionForceRefreshAndRestart(t *testing.T) {
+	for _, tc := range appRejectionCases {
+		t.Run(tc.code, func(t *testing.T) {
+			dir := t.TempDir()
+			token := "ag-app-" + tc.code
+			var calls atomic.Int32
+			var accept atomic.Bool
+			rt := roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.String() != "https://oauth2.googleapis.com/token" {
+					return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{}`)), Request: req}, nil
+				}
+				calls.Add(1)
+				if accept.Load() {
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"access_token":"new-access","refresh_token":"new-refresh","expires_in":3600}`)), Request: req}, nil
+				}
+				body := fmt.Sprintf(`{"error":%q}`, tc.code)
+				return &http.Response{StatusCode: tc.status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+			})
+			ctx := context.WithValue(context.Background(), "cliproxy.roundtripper", http.RoundTripper(rt))
+			manager := cliproxyauth.NewManager(nil, &cliproxyauth.FillFirstSelector{}, nil)
+			manager.RegisterExecutor(NewAntigravityExecutor(&config.Config{}))
+			auth := executorAuthFixture(t, dir, "antigravity", token)
+			if _, errReg := manager.Register(ctx, auth); errReg != nil {
+				t.Fatal(errReg)
+			}
+			assertApplicationRefreshLoop(ctx, t, manager, auth.ID, tc.code)
+			if calls.Load() != 1 {
+				t.Fatalf("provider calls after 3 forced refreshes = %d, want 1", calls.Load())
+			}
+			if _, errStat := os.Stat(filepath.Join(dir, ".refresh-state")); !os.IsNotExist(errStat) {
+				t.Fatalf("application rejection wrote refresh-state: %v", errStat)
+			}
+			accept.Store(true)
+			m2 := cliproxyauth.NewManager(nil, &cliproxyauth.FillFirstSelector{}, nil)
+			m2.RegisterExecutor(NewAntigravityExecutor(&config.Config{}))
+			auth2 := executorAuthFixture(t, dir, "antigravity", token)
+			if _, errReg := m2.Register(ctx, auth2); errReg != nil {
+				t.Fatal(errReg)
+			}
+			if _, errForce := m2.ForceRefreshAuth(ctx, auth2.ID); errForce != nil {
+				t.Fatalf("restart force refresh: %v", errForce)
+			}
+			if calls.Load() != 2 {
+				t.Fatalf("restart provider calls = %d, want 2", calls.Load())
+			}
+		})
+	}
+}
+
+func TestClaudeApplicationRejectionForceRefreshAndRestart(t *testing.T) {
+	for _, tc := range appRejectionCases {
+		t.Run(tc.code, func(t *testing.T) {
+			dir := t.TempDir()
+			token := "claude-app-" + tc.code
+			var calls atomic.Int32
+			var accept atomic.Bool
+			refresher := func(_ context.Context, _ *cliproxyauth.Auth, refreshToken string) (*claude.ClaudeTokenData, error) {
+				calls.Add(1)
+				if accept.Load() {
+					return &claude.ClaudeTokenData{AccessToken: "new-access", RefreshToken: refreshToken, Expire: time.Now().Add(time.Hour).Format(time.RFC3339)}, nil
+				}
+				return nil, &cliproxyauth.Error{HTTPStatus: tc.status, Message: fmt.Sprintf(`token refresh failed with status %d: {"error":%q}`, tc.status, tc.code)}
+			}
+			manager := cliproxyauth.NewManager(nil, &cliproxyauth.FillFirstSelector{}, nil)
+			exec := NewClaudeExecutor(&config.Config{})
+			exec.oauthTokenRefresher = refresher
+			manager.RegisterExecutor(exec)
+			auth := executorAuthFixture(t, dir, "claude", token)
+			if _, errReg := manager.Register(context.Background(), auth); errReg != nil {
+				t.Fatal(errReg)
+			}
+			assertApplicationRefreshLoop(context.Background(), t, manager, auth.ID, tc.code)
+			if calls.Load() != 1 {
+				t.Fatalf("provider calls after 3 forced refreshes = %d, want 1", calls.Load())
+			}
+			if _, errStat := os.Stat(filepath.Join(dir, ".refresh-state")); !os.IsNotExist(errStat) {
+				t.Fatalf("application rejection wrote refresh-state: %v", errStat)
+			}
+			accept.Store(true)
+			m2 := cliproxyauth.NewManager(nil, &cliproxyauth.FillFirstSelector{}, nil)
+			exec2 := NewClaudeExecutor(&config.Config{})
+			exec2.oauthTokenRefresher = refresher
+			m2.RegisterExecutor(exec2)
+			auth2 := executorAuthFixture(t, dir, "claude", token)
+			if _, errReg := m2.Register(context.Background(), auth2); errReg != nil {
+				t.Fatal(errReg)
+			}
+			if _, errForce := m2.ForceRefreshAuth(context.Background(), auth2.ID); errForce != nil {
+				t.Fatalf("restart force refresh: %v", errForce)
+			}
+			if calls.Load() != 2 {
+				t.Fatalf("restart provider calls = %d, want 2", calls.Load())
+			}
+		})
+	}
+}
+
+func TestGoogleUltraApplicationRejectionForceRefreshAndRestart(t *testing.T) {
+	for _, tc := range appRejectionCases {
+		t.Run(tc.code, func(t *testing.T) {
+			dir := t.TempDir()
+			token := "ultra-app-" + tc.code
+			var calls atomic.Int32
+			var accept atomic.Bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				if accept.Load() {
+					_, _ = w.Write([]byte(`{"access_token":"new-access","refresh_token":"new-refresh","expires_in":3600,"scope":"https://www.googleapis.com/auth/generative-language.peruserquota"}`))
+					return
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(fmt.Sprintf(`{"error":%q}`, tc.code)))
+			}))
+			defer srv.Close()
+			manager := cliproxyauth.NewManager(nil, &cliproxyauth.FillFirstSelector{}, nil)
+			exec := NewGoogleUltraExecutor(testGoogleUltraExecutorConfig())
+			exec.tokenURL = srv.URL
+			manager.RegisterExecutor(exec)
+			auth := executorAuthFixture(t, dir, "google-ultra", token)
+			if _, errReg := manager.Register(context.Background(), auth); errReg != nil {
+				t.Fatal(errReg)
+			}
+			assertApplicationRefreshLoop(context.Background(), t, manager, auth.ID, tc.code)
+			if calls.Load() != 1 {
+				t.Fatalf("provider calls after 3 forced refreshes = %d, want 1", calls.Load())
+			}
+			if _, errStat := os.Stat(filepath.Join(dir, ".refresh-state")); !os.IsNotExist(errStat) {
+				t.Fatalf("application rejection wrote refresh-state: %v", errStat)
+			}
+			accept.Store(true)
+			m2 := cliproxyauth.NewManager(nil, &cliproxyauth.FillFirstSelector{}, nil)
+			exec2 := NewGoogleUltraExecutor(testGoogleUltraExecutorConfig())
+			exec2.tokenURL = srv.URL
+			m2.RegisterExecutor(exec2)
+			auth2 := executorAuthFixture(t, dir, "google-ultra", token)
+			if _, errReg := m2.Register(context.Background(), auth2); errReg != nil {
+				t.Fatal(errReg)
+			}
+			if _, errForce := m2.ForceRefreshAuth(context.Background(), auth2.ID); errForce != nil {
+				t.Fatalf("restart force refresh: %v", errForce)
+			}
+			if calls.Load() != 2 {
+				t.Fatalf("restart provider calls = %d, want 2", calls.Load())
+			}
+		})
+	}
 }

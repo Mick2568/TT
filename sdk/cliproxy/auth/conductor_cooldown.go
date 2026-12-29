@@ -5299,7 +5299,7 @@ func sanitizeRenewalError(auth *Auth, err error) *Error {
 	if accountOnHold {
 		code = claudeAccountOnHoldCode
 	}
-	if _, ok := errors.AsType[antigravity.TerminalOAuthGrantError](err); ok {
+	if terminal, ok := errors.AsType[antigravity.TerminalOAuthGrantError](err); ok && !applicationRejectionCodes[normalizedRefreshCode(string(terminal))] {
 		code = antigravityTerminalOAuthGrantCode
 	}
 	sanitized := &Error{
