@@ -17,6 +17,7 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 )
 
 type siwcBindRoundTripper func(*http.Request) (*http.Response, error)
@@ -24,6 +25,9 @@ type siwcBindRoundTripper func(*http.Request) (*http.Response, error)
 func (f siwcBindRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 func TestDoSIWCBindReusesSavedRegistration(t *testing.T) {
+	previousProbe := util.OutboundProbeAddr
+	t.Cleanup(func() { util.OutboundProbeAddr = previousProbe })
+	util.OutboundProbeAddr = "127.0.0.1:80"
 	for _, tc := range []struct {
 		name, returned string
 		wantSuccess    bool
