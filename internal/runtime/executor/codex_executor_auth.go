@@ -438,30 +438,38 @@ func (e *CodexExecutor) refreshLocked(ctx context.Context, auth *cliproxyauth.Au
 		auth.Storage = &clonedStorage
 	}
 	if diskPath != "" {
-		latestBytes, errReadLatest := os.ReadFile(diskPath)
-		if errReadLatest != nil {
-			return auth, fmt.Errorf("codex executor: re-read credential file %s before write: %w", diskPath, errReadLatest)
+		if saved, errSave := saveCodexRefresh(auth, patch, diskPath, pluginOverrodeDiskAPIKey); errSave != nil {
+			return saved, errSave
 		}
-		var latestDisk map[string]any
-		if errUnmarshal := json.Unmarshal(latestBytes, &latestDisk); errUnmarshal != nil || len(latestDisk) == 0 {
-			return auth, fmt.Errorf("codex executor: invalid credential JSON in %s before write: %w", diskPath, errUnmarshal)
-		}
-		if !pluginOverrodeDiskAPIKey && codexauth.IsAPIKeyOnlyMetadata(latestDisk) {
-			return nil, fmt.Errorf("codex executor: credential %s switched to api_key auth during refresh", diskPath)
-		}
-		mergedDisk := patch.Apply(latestDisk)
-		if errWrite := codexauth.WriteJSONFileAtomic(diskPath, mergedDisk); errWrite != nil {
-			if os.IsNotExist(errWrite) {
-				return auth, fmt.Errorf("codex executor: persist refreshed credentials to %s: %w", diskPath, errWrite)
-			}
-			// The manager saves the result again, and stops the login until that works.
-			log.Warnf("codex executor: refreshed credentials of %s not saved yet: %v", auth.ID, errWrite)
-		}
-		auth.Metadata = mergedDisk
 	}
 	if siwcRefreshed {
 		log.Debug("SIWC token renewal completed")
 	}
+	return auth, nil
+}
+
+// saveCodexRefresh merges the refreshed credential into the login file.
+func saveCodexRefresh(auth *cliproxyauth.Auth, patch *codexauth.CredentialRefreshPatch, diskPath string, pluginOverrodeDiskAPIKey bool) (*cliproxyauth.Auth, error) {
+	latestBytes, errReadLatest := os.ReadFile(diskPath)
+	if errReadLatest != nil {
+		return auth, fmt.Errorf("codex executor: re-read credential file %s before write: %w", diskPath, errReadLatest)
+	}
+	var latestDisk map[string]any
+	if errUnmarshal := json.Unmarshal(latestBytes, &latestDisk); errUnmarshal != nil || len(latestDisk) == 0 {
+		return auth, fmt.Errorf("codex executor: invalid credential JSON in %s before write: %w", diskPath, errUnmarshal)
+	}
+	if !pluginOverrodeDiskAPIKey && codexauth.IsAPIKeyOnlyMetadata(latestDisk) {
+		return nil, fmt.Errorf("codex executor: credential %s switched to api_key auth during refresh", diskPath)
+	}
+	mergedDisk := patch.Apply(latestDisk)
+	if errWrite := codexauth.WriteJSONFileAtomic(diskPath, mergedDisk); errWrite != nil {
+		if os.IsNotExist(errWrite) {
+			return auth, fmt.Errorf("codex executor: persist refreshed credentials to %s: %w", diskPath, errWrite)
+		}
+		// The manager saves the result again, and stops the login until that works.
+		log.Warnf("codex executor: refreshed credentials of %s not saved yet: %v", auth.ID, errWrite)
+	}
+	auth.Metadata = mergedDisk
 	return auth, nil
 }
 
