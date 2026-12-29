@@ -19,8 +19,10 @@ import (
 	"github.com/MoeForge/moego/json"
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/pluginhost"
 	sdkAuth "github.com/router-for-me/CLIProxyAPI/v8/sdk/auth"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
 func listManagementJSONFiles(t *testing.T, dir string) []string {
@@ -388,5 +390,75 @@ func TestManagementAddKeyBlockedAtLimit(t *testing.T) {
 	saved, _ := os.ReadFile(path)
 	if strings.Contains(string(saved), "k2") {
 		t.Fatalf("rejected key reached config file: %s", saved)
+	}
+}
+
+// A plugin login finished through management goes through the same save.
+func TestPluginOAuthLoginRejectsSecondAccount(t *testing.T) {
+	dir := t.TempDir()
+	h, store := newLimitUploadHandler(t, &config.Config{AuthDir: dir, ClaudeAccountLimit: 1})
+	seedManagementLogin(t, store, managementClaudeRecord("claude-a.json", "org-1", "acct-1", "old"))
+	login := func(file, account string) error {
+		return h.savePluginLoginRecords(context.Background(), pluginLoginPollAuths(pluginhost.New(), pluginapi.AuthLoginPollResponse{
+			Status: pluginapi.AuthLoginStatusSuccess,
+			Auths: []pluginapi.AuthData{{Provider: "claude", ID: file, FileName: file,
+				StorageJSON: []byte(`{"type":"claude","organization_uuid":"org-1","account_uuid":"` + account + `","access_token":"new"}`)}},
+		}))
+	}
+	if err := login("claude-b.json", "acct-2"); !coreauth.IsAccountLimitExceededError(err) {
+		t.Fatalf("second account error = %v, want account limit error", err)
+	}
+	if files := listManagementJSONFiles(t, dir); len(files) != 1 || files[0] != "claude-a.json" {
+		t.Fatalf("files after rejected plugin login = %v", files)
+	}
+	if err := login("claude-a.json", "acct-1"); err != nil {
+		t.Fatalf("same account rejected: %v", err)
+	}
+}
+
+// Every management route that can put one more API key into the config file.
+func TestConfigKeyRoutesRejectSecondAccount(t *testing.T) {
+	const one = `[{"api-key":"k1","base-url":"https://a.example"}]`
+	const two = `[{"api-key":"k1","base-url":"https://a.example"},{"api-key":"k2","base-url":"https://a.example"}]`
+	limits := "claude-account-limit: 1\ngpt-account-limit: 1\ngemini-account-limit: 1\n"
+	yamlWith := func(keys string) string { return limits + "claude-api-key: " + keys + "\n" }
+	for name, tc := range map[string]struct {
+		handler     func(*Handler) gin.HandlerFunc
+		first, next string
+	}{
+		"claude":       {func(h *Handler) gin.HandlerFunc { return h.PutClaudeKeys }, one, two},
+		"codex":        {func(h *Handler) gin.HandlerFunc { return h.PutCodexKeys }, one, two},
+		"gemini":       {func(h *Handler) gin.HandlerFunc { return h.PutGeminiKeys }, one, two},
+		"interactions": {func(h *Handler) gin.HandlerFunc { return h.PutInteractionsKeys }, one, two},
+		"vertex":       {func(h *Handler) gin.HandlerFunc { return h.PutVertexCompatKeys }, one, two},
+		"config.yaml":  {func(h *Handler) gin.HandlerFunc { return h.PutConfigYAML }, yamlWith(one), yamlWith(two)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(limits), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := config.LoadConfig(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gin.SetMode(gin.TestMode)
+			router := gin.New()
+			router.PUT("/keys", tc.handler(NewHandler(cfg, path, coreauth.NewManager(nil, nil, nil))))
+			put := func(body string) *httptest.ResponseRecorder {
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/keys", strings.NewReader(body)))
+				return rec
+			}
+			if rec := put(tc.first); rec.Code != http.StatusOK {
+				t.Fatalf("first key status = %d body=%s", rec.Code, rec.Body.String())
+			}
+			if rec := put(tc.next); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), coreauth.AccountLimitExceededCode) {
+				t.Fatalf("second key status = %d body=%s, want 409", rec.Code, rec.Body.String())
+			}
+			if saved, _ := os.ReadFile(path); !strings.Contains(string(saved), "k1") || strings.Contains(string(saved), "k2") {
+				t.Fatalf("config after rejection: %s", saved)
+			}
+		})
 	}
 }

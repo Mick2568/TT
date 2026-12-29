@@ -239,3 +239,25 @@ func TestManagerLoginCommandLineEnforcesLimitAndAllowsSameAccount(t *testing.T) 
 		t.Fatalf("CLI same account relogin rejected: %v", err)
 	}
 }
+
+func TestAntigravityLoginRejectsSecondAccount(t *testing.T) {
+	dir := t.TempDir()
+	store := NewFileTokenStore()
+	store.SetBaseDir(dir)
+	login := func(email, subject string) error {
+		_, err := SaveAntigravityLogin(t.Context(), store, &config.Config{AuthDir: dir, GeminiAccountLimit: 1}, newAntigravityLoginFixture(email, subject), "", nil, nil)
+		return err
+	}
+	if err := login("a@example.test", "10001"); err != nil {
+		t.Fatalf("first login: %v", err)
+	}
+	if err := login("b@example.test", "10002"); !coreauth.IsAccountLimitExceededError(err) {
+		t.Fatalf("second account error = %v, want account limit error", err)
+	}
+	if files := listJSONFiles(t, dir); len(files) != 1 {
+		t.Fatalf("files after rejected login = %v", files)
+	}
+	if err := login("a@example.test", "10001"); err != nil {
+		t.Fatalf("same account rejected: %v", err)
+	}
+}
