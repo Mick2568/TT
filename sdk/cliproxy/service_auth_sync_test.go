@@ -1093,6 +1093,9 @@ func TestHandleAuthUpdates_SameRevisionWaitDoesNotWaitForOtherAuthInBatch(t *tes
 	case <-time.After(2 * time.Second):
 		t.Fatal("the registered auth waited for the unrelated blocked one")
 	}
+	if len(reg.GetModelsForClient(finishedID)) == 0 {
+		t.Fatalf("%s returned before its own registration finished", finishedID)
+	}
 	select {
 	case id := <-resent:
 		t.Fatalf("%s and %s both returned while one of them was still registering", finishedID, id)
