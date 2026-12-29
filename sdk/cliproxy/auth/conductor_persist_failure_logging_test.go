@@ -81,6 +81,7 @@ func assertWarnEntry(t *testing.T, hook *logtest.Hook, needle, authID, provider,
 func TestRegisterPersistFailureLogsWarn(t *testing.T) {
 	hook := setupTestLoggerHook(t)
 	m := NewManager(&persistFailureStore{}, nil, nil)
+	t.Cleanup(func() { m.FlushPendingPersists(context.Background()) }) // stops the save retry
 
 	auth := &Auth{
 		ID:       "auth-register-persist-1",
@@ -102,6 +103,7 @@ func TestRegisterPersistFailureLogsWarn(t *testing.T) {
 func TestUpdatePersistFailureLogsWarn(t *testing.T) {
 	hook := setupTestLoggerHook(t)
 	m := NewManager(&persistFailureStore{}, nil, nil)
+	t.Cleanup(func() { m.FlushPendingPersists(context.Background()) }) // stops the save retry
 
 	auth := &Auth{
 		ID:       "auth-update-persist-1",
@@ -126,6 +128,7 @@ func TestUpdatePersistFailureLogsWarn(t *testing.T) {
 func TestRefreshPersistFailureLogsWarn(t *testing.T) {
 	hook := setupTestLoggerHook(t)
 	m := NewManager(&persistFailureStore{}, nil, nil)
+	t.Cleanup(func() { m.FlushPendingPersists(context.Background()) }) // stops the save retry
 
 	auth := &Auth{
 		ID:       "auth-refresh-persist-1",
@@ -154,6 +157,7 @@ func TestRefreshPersistFailureLogsWarn(t *testing.T) {
 func TestMetaRefreshPersistFailureLogsWarn(t *testing.T) {
 	hook := setupTestLoggerHook(t)
 	m := NewManager(&persistFailureStore{}, nil, nil)
+	t.Cleanup(func() { m.FlushPendingPersists(context.Background()) }) // stops the save retry
 
 	auth := &Auth{
 		ID:       "auth-meta-persist-1",
