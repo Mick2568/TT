@@ -62,6 +62,10 @@ type ErrorDetail struct {
 // credential can serve them until someone signs in again.
 const UpstreamAuthenticationRequiredCode = "upstream_authentication_required"
 
+// CredentialSaveFailedCode marks requests refused locally because the rotated
+// credential could not be persisted yet.
+const CredentialSaveFailedCode = "credential_save_failed"
+
 const idempotencyKeyMetadataKey = "idempotency_key"
 
 const (
@@ -87,6 +91,14 @@ func BuildErrorResponseBodyWithError(status int, errText string, err error) []by
 	return buildErrorResponseBodyWithError(status, errText, err, false)
 }
 
+func codedErrorBody(detail ErrorDetail) []byte {
+	payload, errMarshal := json.Marshal(ErrorResponse{Error: detail})
+	if errMarshal != nil {
+		return []byte(fmt.Sprintf(`{"error":{"message":%q,"type":%q,"code":%q}}`, detail.Message, detail.Type, detail.Code))
+	}
+	return payload
+}
+
 func extractJSONErrorMessage(raw string) string {
 	if msg := strings.TrimSpace(ojson.Get(raw, "error.message").String()); msg != "" {
 		return msg
@@ -110,6 +122,9 @@ func buildErrorResponseBodyWithError(status int, errText string, err error, forc
 
 	trimmed := strings.TrimSpace(errText)
 
+	if coreauth.IsCredentialSaveFailedError(err) {
+		return codedErrorBody(ErrorDetail{Message: errText, Type: "server_error", Code: CredentialSaveFailedCode})
+	}
 	if coreauth.IsTerminalAuthError(err) {
 		message := errText
 		if trimmed != "" && json.Valid([]byte(trimmed)) {
@@ -118,18 +133,12 @@ func buildErrorResponseBodyWithError(status int, errText string, err error, forc
 			}
 		}
 		r := false
-		payload, errMarshal := json.Marshal(ErrorResponse{
-			Error: ErrorDetail{
-				Message:   message,
-				Type:      "authentication_error",
-				Code:      UpstreamAuthenticationRequiredCode,
-				Retryable: &r,
-			},
+		return codedErrorBody(ErrorDetail{
+			Message:   message,
+			Type:      "authentication_error",
+			Code:      UpstreamAuthenticationRequiredCode,
+			Retryable: &r,
 		})
-		if errMarshal != nil {
-			return []byte(fmt.Sprintf(`{"error":{"message":%q,"type":"authentication_error","code":%q,"retryable":false}}`, message, UpstreamAuthenticationRequiredCode))
-		}
-		return payload
 	}
 
 	if trimmed != "" && json.Valid([]byte(trimmed)) {

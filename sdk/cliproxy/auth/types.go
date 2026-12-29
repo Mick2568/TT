@@ -138,6 +138,8 @@ type Auth struct {
 	RenewalWarnedRefreshToken string `json:"-"`
 	// RequiresSignIn flags that automatic credential renewal failed with a terminal grant rejection.
 	RequiresSignIn bool `json:"-"`
+	// CredentialSaveFailed marks a refreshed credential that has not reached its store yet.
+	CredentialSaveFailed bool `json:"-"`
 	// RefreshError stores the sanitized last refresh failure without being overwritten by request execution results.
 	RefreshError *Error `json:"-"`
 	// RenewalEventAt records when the deduplicated terminal renewal failure event was first observed for the current grant.

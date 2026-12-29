@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/MoeForge/moego/ojson"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/refreshstate"
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor"
 	sdkauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/auth"
@@ -197,8 +198,9 @@ func TestGoogleUltraOldSavedLoginUpgradesWithoutRelogin(t *testing.T) {
 	if got := again.Metadata["account_id"]; got != "legacy-ultra-account-1" {
 		t.Fatalf("reloaded account_id = %v", got)
 	}
-	if _, errStat := os.Stat(filepath.Join(dir, ".refresh-state")); !os.IsNotExist(errStat) {
-		t.Fatalf("successful upgrade refresh created .refresh-state: %v", errStat)
+	rotated := refreshstate.ForDir(dir).Check(refreshstate.FamilyGemini, "old-google-ultra-refresh-token")
+	if rotated.Status != refreshstate.StatusRotated || rotated.Next != refreshstate.Fingerprint(refreshstate.FamilyGemini, "new-google-ultra-refresh-token") {
+		t.Fatalf("successful upgrade refresh state = %+v, want rotated old grant", rotated)
 	}
 }
 

@@ -30,6 +30,52 @@ const (
 // Callers must not send a refresh and must not record a rejection.
 var ErrRefreshStateUnreadable = errors.New("credential refresh state unreadable")
 
+// ErrRefreshActive means another caller is refreshing the same grant right now.
+// It is neither a rejection nor a save failure.
+var ErrRefreshActive = refreshstate.ErrRefreshActive
+
+// CredentialSaveFailedError reports that a refreshed credential could not be
+// persisted. It is a local, retryable 503 and never a login rejection.
+func CredentialSaveFailedError() *Error {
+	return &Error{
+		Code:       "credential_save_failed",
+		Message:    "refreshed credential could not be saved; retrying",
+		HTTPStatus: http.StatusServiceUnavailable,
+		Retryable:  true,
+	}
+}
+
+// IsCredentialSaveFailedError reports whether err carries the local
+// credential_save_failed code. An outer error with its own status, such as a
+// quota cooldown that mentions the last failure, keeps its own reason.
+func IsCredentialSaveFailedError(err error) bool {
+	if status := statusCodeFromError(err); status != 0 && status != http.StatusServiceUnavailable {
+		return false
+	}
+	var authErr *Error
+	return errors.As(err, &authErr) && authErr != nil && strings.EqualFold(strings.TrimSpace(authErr.Code), "credential_save_failed")
+}
+
+func credentialSaveFailedForAuth(auth *Auth, now time.Time) bool {
+	if auth == nil || auth.Disabled || auth.Status == StatusDisabled {
+		return false
+	}
+	if auth.CredentialSaveFailed {
+		return true
+	}
+	if auth.HasValidAccessToken(now) {
+		return false
+	}
+	if auth.LastError != nil && strings.EqualFold(strings.TrimSpace(auth.LastError.Code), "credential_save_failed") {
+		return true
+	}
+	return auth.RefreshError != nil && strings.EqualFold(strings.TrimSpace(auth.RefreshError.Code), "credential_save_failed")
+}
+
+func refreshInProgressBlocks(provider string) bool {
+	return strings.EqualFold(strings.TrimSpace(provider), "claude")
+}
+
 func isLoginRejectionCode(code string) bool {
 	return refreshstate.IsAllowedCode(code)
 }
@@ -394,8 +440,12 @@ func CredentialRefreshStateStore(auth *Auth) *refreshstate.Store {
 }
 
 // CheckCredentialRefreshStateFor blocks a refresh when the grant is recorded
-// rejected or its record cannot be read.
+// rejected or rotated, when a Claude refresh was left in progress, when a
+// refreshed credential is still unsaved, or when the record cannot be read.
 func CheckCredentialRefreshStateFor(provider string, auth *Auth, refreshToken string) error {
+	if auth != nil && auth.CredentialSaveFailed {
+		return CredentialSaveFailedError()
+	}
 	family, ok := refreshstate.FamilyForProvider(provider)
 	if !ok || strings.TrimSpace(refreshToken) == "" {
 		return nil
@@ -404,6 +454,16 @@ func CheckCredentialRefreshStateFor(provider string, auth *Auth, refreshToken st
 	switch result.Status {
 	case refreshstate.StatusRejected:
 		return RecordedRefreshRejectionError(provider, result.Code)
+	case refreshstate.StatusRotated:
+		return RecordedRefreshRejectionError(provider, "invalid_grant")
+	case refreshstate.StatusRefreshing:
+		if !refreshInProgressBlocks(provider) {
+			return nil
+		}
+		if result.Active {
+			return ErrRefreshActive
+		}
+		return RecordedRefreshRejectionError(provider, "invalid_grant")
 	case refreshstate.StatusUnreadable:
 		return ErrRefreshStateUnreadable
 	default:
@@ -446,13 +506,66 @@ func ClearCredentialRefreshStateFor(provider string, auth *Auth, refreshToken st
 	_ = CredentialRefreshStateStore(auth).Clear(family, refreshToken)
 }
 
+// RecordCredentialRefreshStartedFor registers an in-progress refresh for local
+// file-backed credentials before the provider request is sent.
+func RecordCredentialRefreshStartedFor(provider string, auth *Auth, refreshToken string) error {
+	if auth == nil || AuthRefreshStateDir(auth) == "" {
+		return nil
+	}
+	family, ok := refreshstate.FamilyForProvider(provider)
+	if !ok || strings.TrimSpace(refreshToken) == "" {
+		return nil
+	}
+	return CredentialRefreshStateStore(auth).RecordRefreshing(family, refreshToken, time.Now())
+}
+
+// RecordCredentialRefreshRotatedFor marks the old refresh grant as rotated
+// before the new credential is returned to the caller.
+func RecordCredentialRefreshRotatedFor(provider string, auth *Auth, oldToken, newToken string) error {
+	if auth == nil || AuthRefreshStateDir(auth) == "" {
+		return nil
+	}
+	family, ok := refreshstate.FamilyForProvider(provider)
+	if !ok || strings.TrimSpace(oldToken) == "" || strings.TrimSpace(newToken) == "" {
+		return nil
+	}
+	next := refreshstate.Fingerprint(family, newToken)
+	return CredentialRefreshStateStore(auth).RecordRotated(family, oldToken, next, time.Now())
+}
+
+// ClearCredentialRefreshInProgressFor withdraws an in-progress registration,
+// leaving terminal rotated or rejected records untouched.
+func ClearCredentialRefreshInProgressFor(provider string, auth *Auth, refreshToken string) error {
+	if auth == nil || AuthRefreshStateDir(auth) == "" {
+		return nil
+	}
+	family, ok := refreshstate.FamilyForProvider(provider)
+	if !ok || strings.TrimSpace(refreshToken) == "" {
+		return nil
+	}
+	return CredentialRefreshStateStore(auth).ClearRefreshing(family, refreshToken)
+}
+
 // ClearCredentialRefreshState removes the record for the credential's current
-// refresh grant after a successful login or account deletion.
+// refresh grant after a successful login. Grants it replaced stay recorded, so
+// an old copy of the login file is still not sent.
 func ClearCredentialRefreshState(auth *Auth) {
 	if auth == nil {
 		return
 	}
 	ClearCredentialRefreshStateFor(auth.Provider, auth, authRefreshToken(auth))
+}
+
+// ClearDeletedCredentialRefreshState removes the record for a deleted
+// credential together with the grants it replaced.
+func ClearDeletedCredentialRefreshState(auth *Auth) {
+	if auth == nil {
+		return
+	}
+	family, ok := refreshstate.FamilyForProvider(auth.Provider)
+	if token := authRefreshToken(auth); ok && token != "" {
+		_ = CredentialRefreshStateStore(auth).ClearRelated(family, token)
+	}
 }
 
 func refreshRejectionRecordStatus(auth *Auth) refreshstate.Status {
@@ -493,12 +606,29 @@ func ApplyRecordedRefreshRejection(auth *Auth, now time.Time) bool {
 		return false
 	}
 	result := CredentialRefreshStateStore(auth).Check(family, token)
-	if result.Status != refreshstate.StatusRejected {
+	switch result.Status {
+	case refreshstate.StatusRejected:
+		if auth.RequiresSignIn && auth.RejectedRefreshToken == token && auth.RefreshError != nil && isRefusedRefreshFor(auth.Provider, auth.RefreshError) {
+			return false
+		}
+		ApplyCredentialRefreshFailure(auth, RecordedRefreshRejectionError(provider, result.Code), now, RefreshFailureOptions{})
+		return true
+	case refreshstate.StatusRotated:
+		return applyRecordedRotationBlock(auth, provider, token, now)
+	case refreshstate.StatusRefreshing:
+		if result.Active || !refreshInProgressBlocks(provider) {
+			return false
+		}
+		return applyRecordedRotationBlock(auth, provider, token, now)
+	default:
 		return false
 	}
-	if auth.RequiresSignIn && auth.RejectedRefreshToken == token && auth.RefreshError != nil && isRefusedRefreshFor(auth.Provider, auth.RefreshError) {
+}
+
+func applyRecordedRotationBlock(auth *Auth, provider, token string, now time.Time) bool {
+	if auth.RequiresSignIn && auth.RejectedRefreshToken == token && hasRejectedActiveAccessToken(auth) {
 		return false
 	}
-	ApplyCredentialRefreshFailure(auth, RecordedRefreshRejectionError(provider, result.Code), now, RefreshFailureOptions{})
+	ApplyCredentialRefreshFailure(auth, RecordedRefreshRejectionError(provider, "invalid_grant"), now, RefreshFailureOptions{ActiveAccessRejected: true})
 	return true
 }

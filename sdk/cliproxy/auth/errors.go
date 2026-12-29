@@ -307,8 +307,9 @@ type CredentialBlockingSummary struct {
 	Unauthorized      int `json:"unauthorized,omitempty"`
 	Other             int `json:"other,omitempty"`
 
-	// loginRejected overlaps the reasons above and stays out of the wire format.
-	loginRejected int
+	// These overlap the reasons above and stay out of the wire format.
+	loginRejected        int
+	credentialSaveFailed int
 }
 
 // Merge combines disjoint candidate sets without re-evaluating their credentials.
@@ -321,6 +322,16 @@ func (c *CredentialBlockingSummary) Merge(other CredentialBlockingSummary) {
 	c.Unauthorized += other.Unauthorized
 	c.Other += other.Other
 	c.loginRejected += other.loginRejected
+	c.credentialSaveFailed += other.credentialSaveFailed
+}
+
+func (c *CredentialBlockingSummary) recordOverlap(candidate *Auth, now time.Time) {
+	if isLoginRejected(candidate, now) {
+		c.loginRejected++
+	}
+	if credentialSaveFailedForAuth(candidate, now) {
+		c.credentialSaveFailed++
+	}
 }
 
 // RecordCandidate classifies one blocked credential using the server's model
@@ -332,9 +343,7 @@ func (c *CredentialBlockingSummary) RecordCandidate(ctx context.Context, candida
 	if UsesPublishedCredentialModels(candidate.Provider) {
 		model = resolveAuthModelKeys(candidate, model, candidate.ModelStates, identityModelState).Current
 	}
-	if isLoginRejected(candidate, now) {
-		c.loginRejected++
-	}
+	c.recordOverlap(candidate, now)
 	if codexRefreshMissingAccessForRequest(ctx, candidate, clientHeaders...) {
 		c.Other++
 		return
@@ -630,6 +639,9 @@ type authUnavailableError struct {
 // need a new login. Its text and recovery hint stay those of any other
 // unavailable pool.
 func newCandidatesUnavailableError(total int, next, now time.Time, cause error, reasons CredentialBlockingSummary) error {
+	if total > 0 && reasons.credentialSaveFailed == total {
+		return WithCause(CredentialSaveFailedError(), cause)
+	}
 	err := newAuthUnavailableErrorWithCauseAndSummary(next, now, cause, reasons.BlockingSummary())
 	if total == 0 || reasons.loginRejected != total {
 		return err

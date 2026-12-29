@@ -511,7 +511,7 @@ func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, aut
 		}
 		// Validate file snapshot freshness under the per-auth mutation gate
 		// without holding m.mu across filesystem I/O.
-		if !auth.FileSnapshotMatchesDisk() {
+		if !auth.FileSnapshotMatchesDisk() || m.skipStaleFileSnapshot(auth) {
 			m.mu.RLock()
 			current := m.auths[auth.ID].Clone()
 			m.mu.RUnlock()
@@ -925,7 +925,7 @@ func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, aut
 	existingBeforeSave := existing.Clone()
 	refreshPatchBeforeSave := auth.CodexRefreshPatch
 	persistMetaMint := (mode == updateModePrepare || mode == updateModeRefresh) && strings.EqualFold(strings.TrimSpace(auth.Provider), "meta")
-	if errPersist := m.persistLocked(ctx, auth); errPersist != nil {
+	if errPersist := m.persistAuthUpdateLocked(ctx, auth, existingBeforeSave, mode); errPersist != nil {
 		// A minted Meta key must reach the store before requests can use it.
 		if persistMetaMint {
 			m.mu.Unlock()
@@ -1356,7 +1356,7 @@ func (m *Manager) Load(ctx context.Context) error {
 		if errWeight := ValidateAuthWeight(auth); errWeight != nil {
 			continue
 		}
-		ApplyRecordedRefreshRejection(auth, now)
+		auth = m.loadedCredentialAuth(auth, previousAuths[auth.ID], now)
 		auth.EnsureIndex()
 		auth.localModelManager = nil
 		if m.usesPublishedModelRoutes(auth) {
@@ -1453,30 +1453,30 @@ type authPersistLock struct {
 	lastGeneration uint64
 }
 
-func (m *Manager) persist(ctx context.Context, auth *Auth) error {
+func (m *Manager) persist(ctx context.Context, auth *Auth) (stored bool, err error) {
 	m.mu.RLock()
 	store := m.store
 	m.mu.RUnlock()
 	if store == nil || auth == nil {
-		return nil
+		return false, nil
 	}
 	if errWeight := ValidateAuthWeight(auth); errWeight != nil {
-		return fmt.Errorf("persist auth: %w", errWeight)
+		return false, fmt.Errorf("persist auth: %w", errWeight)
 	}
 	if IsConfigAPIKeyAuth(auth) {
-		return nil
+		return false, nil
 	}
 	if auth.Attributes != nil {
 		if v := strings.ToLower(strings.TrimSpace(auth.Attributes["runtime_only"])); v == "true" {
-			return nil
+			return false, nil
 		}
 	}
 	if IsPluginVirtualAuth(auth) {
-		return nil
+		return false, nil
 	}
 	// Skip persistence when metadata is absent (e.g., runtime-only auths).
 	if auth.Metadata == nil {
-		return nil
+		return false, nil
 	}
 
 	lockVal, _ := m.persistLocks.LoadOrStore(auth.ID, &authPersistLock{})
@@ -1485,30 +1485,30 @@ func (m *Manager) persist(ctx context.Context, auth *Auth) error {
 		pLock.mu.Lock()
 		defer pLock.mu.Unlock()
 		if auth.RegistrationEpoch < pLock.lastEpoch || (auth.RegistrationEpoch == pLock.lastEpoch && auth.Generation < pLock.lastGeneration) {
-			return nil
+			return false, nil
 		}
 		pLock.lastEpoch = auth.RegistrationEpoch
 		pLock.lastGeneration = auth.Generation
 		if shouldSkipPersist(ctx) {
-			return nil
+			return false, nil
 		}
 		releaseFg, errWait := m.beginForegroundStoreSave(ctx)
 		if errWait != nil {
-			return errWait
+			return false, errWait
 		}
 		defer releaseFg()
-		_, err := store.Save(ctx, auth)
-		return err
+		_, err = store.Save(ctx, auth)
+		return err == nil, err
 	}
 
 	if shouldSkipPersist(ctx) {
-		return nil
+		return false, nil
 	}
 	releaseFg, errWait := m.beginForegroundStoreSave(ctx)
 	if errWait != nil {
-		return errWait
+		return false, errWait
 	}
 	defer releaseFg()
-	_, err := store.Save(ctx, auth)
-	return err
+	_, err = store.Save(ctx, auth)
+	return err == nil, err
 }
