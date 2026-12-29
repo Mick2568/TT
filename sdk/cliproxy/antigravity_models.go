@@ -967,9 +967,10 @@ func (s *Service) cachedAntigravityHints(auth *coreauth.Auth) antigravityModelCa
 
 // previousAntigravityHints returns the catalog this registration currently serves
 // under another capability key. Catalogs are isolated by account, so it returns
-// nothing unless both logins are known to belong to the same one. Lazy discovery
-// returns nothing either: no background refresh would replace the old catalog,
-// and requests already wait for the new one.
+// nothing unless both logins are known to belong to the same one, nor when that
+// catalog is waiting to be revoked. Lazy discovery returns nothing either: no
+// background refresh would replace the old catalog, and requests discover the
+// new one on demand.
 func (s *Service) previousAntigravityHints(auth *coreauth.Auth, cfg *config.Config) antigravityModelCapabilityHints {
 	account := antigravityAccountEmail(auth)
 	if account == "" || (cfg != nil && cfg.Antigravity.RefreshMode == "lazy") {
@@ -978,14 +979,18 @@ func (s *Service) previousAntigravityHints(auth *coreauth.Auth, cfg *config.Conf
 	antigravityCapabilityMu.RLock()
 	defer antigravityCapabilityMu.RUnlock()
 	pub, ok := s.antigravityPublishedSnapshotLocked(strings.TrimSpace(auth.ID))
-	if !ok || !pub.registered || pub.registeredRegistration != auth.RegistrationEpoch || pub.registeredAccount != account {
+	if !ok || !pub.registered || pub.pendingRevoke || pub.registeredRegistration != auth.RegistrationEpoch || pub.registeredAccount != account {
 		return antigravityModelCapabilityHints{}
 	}
 	return antigravityCapabilityCache[pub.registeredCacheKey].hints.clone()
 }
 
+// antigravityAccountEmail returns the login email, or "" when it is unknown.
 func antigravityAccountEmail(auth *coreauth.Auth) string {
-	_, email := auth.AccountInfo()
+	kind, email := auth.AccountInfo()
+	if kind != coreauth.AuthKindOAuth {
+		return ""
+	}
 	return strings.ToLower(email)
 }
 
@@ -3642,9 +3647,7 @@ func (s *Service) applyAntigravityModelHints(ctx context.Context, auth *coreauth
 						pub.clearKV()
 					}
 					if hasNonEmptyModels(models) {
-						pub.registered = true
-						pub.registeredCacheKey = expectedKey
-						pub.registeredAccount = antigravityAccountEmail(current)
+						pub.registered, pub.registeredCacheKey, pub.registeredAccount = true, expectedKey, antigravityAccountEmail(current)
 						pub.registeredRouteFingerprint = antigravitySnapshotRouteFingerprint(current, resolveAntigravityAICodeModeWithConfig(s.cfg))
 						pub.registeredRegistration = current.RegistrationEpoch
 						pub.registeredGeneration = current.Generation
