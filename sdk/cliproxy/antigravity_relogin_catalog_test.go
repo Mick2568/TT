@@ -1,12 +1,16 @@
 package cliproxy
 
 import (
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
@@ -184,5 +188,125 @@ func TestAntigravityLazyReloginFetchesNewCatalogOnRequest(t *testing.T) {
 	h.waitFor("second login to serve", func() bool { return h.chat(reloginModel).status == http.StatusOK && h.serves(reloginModel) })
 	if h.serves("gemini-4-neon") {
 		t.Fatalf("models after the second login = %v, want only its own catalog", h.clientModels())
+	}
+}
+
+type routeSwitch struct {
+	svc      *Service
+	auth     *coreauth.Auth
+	oldEpoch uint64
+	now      time.Time
+	// refuse makes the new route fail at once; otherwise its catalog never arrives.
+	refuse atomic.Bool
+}
+
+// startRouteSwitch serves one account from its first route, then moves the same
+// account to a second route whose catalog has not been fetched yet.
+func startRouteSwitch(t *testing.T, change func(*coreauth.Auth)) *routeSwitch {
+	t.Helper()
+	resetAntigravityCapabilityCache()
+	t.Setenv("USE_AICODE", "")
+	t.Setenv("AICODE_ENDPOINT_URL", "")
+	r := &routeSwitch{now: time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)}
+	originalNow := antigravityNowFunc
+	antigravityNowFunc = func() time.Time { return r.now }
+
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"models":{%q:{"model":"MODEL_PLACEHOLDER_M18"}}}`, reloginModel)
+	}))
+	gate := make(chan struct{})
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if !r.refuse.Load() {
+			<-gate
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+
+	manager := coreauth.NewManager(nil, nil, nil)
+	r.svc = &Service{cfg: &config.Config{}, coreManager: manager}
+	auth := antigravityTestAuth("route-switch", first.URL)
+	auth.Metadata["refresh_token"] = "route-switch-login"
+	auth.Metadata["email"] = "owner@example.com"
+	if change != nil {
+		change(auth)
+	}
+	registered, err := manager.Register(t.Context(), auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		close(gate)
+		r.svc.WaitAntigravityProbes()
+		second.Close()
+		first.Close()
+		registry.GetGlobalRegistry().UnregisterClient(registered.ID)
+		antigravityNowFunc = originalNow
+		resetAntigravityCapabilityCache()
+	})
+	r.svc.registerModelsForAuth(t.Context(), registered)
+	r.svc.WaitAntigravityProbes()
+	if !registry.GetGlobalRegistry().ClientSupportsModel(registered.ID, reloginModel) {
+		t.Fatal("first route did not publish its catalog")
+	}
+	r.oldEpoch = registry.GetGlobalRegistry().ClientRegistrationEpoch(registered.ID)
+
+	latest, _ := manager.GetByID(registered.ID)
+	moved := latest.Clone()
+	moved.Attributes["base_url"] = second.URL
+	if r.auth, err = manager.Update(t.Context(), moved); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func (r *routeSwitch) servesAfterReload(t *testing.T) bool {
+	t.Helper()
+	r.svc.registerModelsForAuth(t.Context(), r.auth)
+	return registry.GetGlobalRegistry().ClientSupportsModel(r.auth.ID, reloginModel)
+}
+
+// Only an OAuth email identifies the account behind a login. An API key does not,
+// so its models wait for the catalog of the new route.
+func TestAntigravityRouteChangeKeepsModelsOnlyForKnownOAuthAccount(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*coreauth.Auth)
+		want   bool
+	}{
+		{name: "oauth", want: true},
+		{name: "api key", want: false, change: func(auth *coreauth.Auth) {
+			auth.Attributes[coreauth.AttributeAuthKind] = coreauth.AuthKindAPIKey
+			auth.Attributes[coreauth.AttributeAPIKey] = "test-key"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := startRouteSwitch(t, tc.change)
+			if got := r.servesAfterReload(t); got != tc.want {
+				t.Fatalf("old model served while the new catalog is pending = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// Once the new route has failed, the old models are due for removal. Loading the
+// login again before that removal lands must not bring them back.
+func TestAntigravityReloadDoesNotReviveModelsWaitingToBeRevoked(t *testing.T) {
+	r := startRouteSwitch(t, nil)
+	reg := registry.GetGlobalRegistry()
+
+	// A concurrent registration makes the removal miss, so it stays owed.
+	reg.RegisterClient(r.auth.ID, "antigravity", reg.GetModelsForClient(r.auth.ID))
+	r.refuse.Store(true)
+	r.svc.probeAndRegisterAntigravityModels(t.Context(), r.auth, "antigravity", r.auth.RegistrationEpoch, r.oldEpoch)
+	if !reg.ClientSupportsModel(r.auth.ID, reloginModel) {
+		t.Fatal("the removal was meant to miss")
+	}
+
+	// The next catalog request hangs, so only the reload decides what is served.
+	r.refuse.Store(false)
+	r.now = r.now.Add(antigravityCapabilityRetryMax + time.Minute)
+	if r.servesAfterReload(t) {
+		t.Fatal("reload brought back models that were waiting to be revoked")
 	}
 }
