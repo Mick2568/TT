@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -604,6 +605,16 @@ func TestProviderHealthAbandonedQueryRecordsNothing(t *testing.T) {
 // The Claude and GPT transports never read HTTPS_PROXY, so with require-proxy it
 // does not count as a configured proxy for them.
 func TestProviderHealthEnvironmentProxyMatchesTransports(t *testing.T) {
+	// Direct transports are shared by the whole process once built, so another test
+	// that used one would decide this result. Start from a fresh process.
+	if os.Getenv("TT_TEST_FRESH_PROCESS") == "" {
+		cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$")
+		cmd.Env = append(os.Environ(), "TT_TEST_FRESH_PROCESS=1")
+		if out, errRun := cmd.CombinedOutput(); errRun != nil {
+			t.Fatalf("%v\n%s", errRun, out)
+		}
+		return
+	}
 	clearProviderHealthEnv(t)
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
 	proxyutil.SetRequireProxy(true)

@@ -349,6 +349,80 @@ func TestGPTNewCredentialWaitsUntilItCanBeSaved(t *testing.T) {
 	}
 }
 
+// makeLoginsReadOnly makes every login file and lock file read-only as well as the
+// folder; the folders inside keep their permissions.
+func makeLoginsReadOnly(t *testing.T, dir string) func() {
+	t.Helper()
+	entries, errRead := os.ReadDir(dir)
+	if errRead != nil {
+		t.Fatal(errRead)
+	}
+	var files []string
+	for _, entry := range entries {
+		if entry.Type().IsRegular() {
+			path := filepath.Join(dir, entry.Name())
+			files = append(files, path)
+			if errChmod := os.Chmod(path, 0o444); errChmod != nil {
+				t.Fatal(errChmod)
+			}
+		}
+	}
+	restoreFolder := denyFolderWrites(t, dir)
+	return func() {
+		restoreFolder()
+		for _, path := range files {
+			if errChmod := os.Chmod(path, 0o600); errChmod != nil {
+				t.Error(errChmod)
+			}
+		}
+	}
+}
+
+// The logins become read-only before the refresh starts, or after the grant was
+// sent and before its answer arrives. The access token has already expired.
+func TestGPTLoginsTurnReadOnlyBeforeOrDuringRefresh(t *testing.T) {
+	denyFolderWrites(t, t.TempDir()) // skips here, not inside the refresh
+	for _, during := range []bool{false, true} {
+		t.Run(fmt.Sprintf("during=%t", during), func(t *testing.T) {
+			lab := newGPTSaveLab(t)
+			path := lab.addLogin(t, "used.json", time.Now().Add(-time.Hour))
+			if errWrite := os.WriteFile(path+".lock", nil, 0o600); errWrite != nil {
+				t.Fatal(errWrite)
+			}
+			restore := func() {}
+			wantSent := int32(0)
+			if during {
+				wantSent = 1
+				lab.tokens.answer = func(r *http.Request) (*http.Response, error) {
+					restore = makeLoginsReadOnly(t, lab.dir)
+					return tokenReply(r, http.StatusOK, `{"access_token":"new-access","refresh_token":"new-refresh","expires_in":3600}`), nil
+				}
+			} else {
+				restore = makeLoginsReadOnly(t, lab.dir)
+			}
+			_ = lab.forceRefresh("used.json")
+			lab.wantHealth(t, http.StatusServiceUnavailable, "credential_save_failed")
+			lab.wantReplies(t, "503 credential_save_failed")
+			if sent := lab.tokens.sent.Load(); sent != wantSent || lab.inference.Load() != 0 {
+				t.Errorf("token requests = %d, model requests = %d, want %d and 0", sent, lab.inference.Load(), wantSent)
+			}
+			restore()
+			lab.startAutoRefresh()
+			lab.waitForHealth(t, 30*time.Second, http.StatusOK, "")
+			lab.wantReplies(t, "200")
+			if key := lab.lastKey.Load(); key != "Bearer new-access" {
+				t.Errorf("served with %v, want the new credential", key)
+			}
+			if sent := lab.tokens.sent.Load(); sent != 1 {
+				t.Errorf("token requests = %d, want exactly 1", sent)
+			}
+			if raw, errRead := os.ReadFile(path); errRead != nil || ojson.GetBytes(raw, "refresh_token").String() != "new-refresh" {
+				t.Errorf("saved login = %s, %v, want the new credential", raw, errRead)
+			}
+		})
+	}
+}
+
 // One login can hold two grants. When the active one is unused and its folder
 // refuses writes, the other grant's unknown outcome must not be blamed on it.
 func TestGPTUnusedGrantIsNotBlamedForTheOtherOne(t *testing.T) {
