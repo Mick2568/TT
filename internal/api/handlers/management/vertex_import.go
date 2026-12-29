@@ -104,7 +104,7 @@ func (h *Handler) ImportVertexCredential(c *gin.Context) {
 	}
 	savedPath, err := h.saveTokenRecord(ctx, record)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "save_failed", "message": err.Error()})
+		respondVertexImportError(c, err)
 		return
 	}
 
@@ -115,6 +115,14 @@ func (h *Handler) ImportVertexCredential(c *gin.Context) {
 		"email":      email,
 		"location":   location,
 	})
+}
+
+func respondVertexImportError(c *gin.Context, err error) {
+	if coreauth.IsAccountLimitExceededError(err) {
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusInternalServerError, gin.H{"error": "save_failed", "message": err.Error()})
 }
 
 func valueAsString(v any) string {

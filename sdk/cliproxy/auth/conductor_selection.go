@@ -2962,6 +2962,9 @@ func (m *Manager) SelectAuthExcluding(ctx context.Context, provider, model strin
 	if m != nil && m.HomeEnabled() {
 		return nil, &Error{Code: "home_unavailable", Message: "legacy auth selection is unavailable while Home is enabled", HTTPStatus: http.StatusServiceUnavailable}
 	}
+	if _, errLimit := m.filterProvidersByAccountLimit([]string{provider}); errLimit != nil {
+		return nil, errLimit
+	}
 	ctx = m.withCodexClientRequest(ctx, isOpenAIImageExecutionOptions(opts), true, opts.Headers)
 	selected, _, errPick := m.pickNextLegacy(ctx, provider, model, opts, tried)
 	if errPick != nil {
@@ -2987,6 +2990,9 @@ func (m *Manager) SelectAuthByKind(ctx context.Context, provider, model, require
 	if m != nil && m.HomeEnabled() {
 		return nil, &Error{Code: "home_unavailable", Message: "legacy auth selection is unavailable while Home is enabled", HTTPStatus: http.StatusServiceUnavailable}
 	}
+	if _, errLimit := m.filterProvidersByAccountLimit([]string{provider}); errLimit != nil {
+		return nil, errLimit
+	}
 	requiredKind = normalizeAuthKind(requiredKind)
 	if requiredKind == "" {
 		return nil, &Error{Code: "invalid_auth_kind", Message: "required auth kind is invalid", HTTPStatus: http.StatusBadRequest}
@@ -3010,6 +3016,9 @@ func (m *Manager) SelectAuthByKind(ctx context.Context, provider, model, require
 func (m *Manager) SelectAuthWithCredentialPolicy(ctx context.Context, provider, model, policy string, opts cliproxyexecutor.Options) (*Auth, error) {
 	if m != nil && m.HomeEnabled() {
 		return nil, &Error{Code: "home_unavailable", Message: "legacy auth selection is unavailable while Home is enabled", HTTPStatus: http.StatusServiceUnavailable}
+	}
+	if _, errLimit := m.filterProvidersByAccountLimit([]string{provider}); errLimit != nil {
+		return nil, errLimit
 	}
 	policy, valid := NormalizeCredentialPolicy(policy)
 	if !valid || policy == "" {

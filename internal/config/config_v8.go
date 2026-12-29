@@ -123,6 +123,7 @@ func buildV8Paths() []configPath {
 		{"tls", "server.tls"}, {"shutdown-timeout", "server.shutdown-timeout"}, {"commercial-mode", "server.commercial-mode"}, {"discovery", "server.discovery"}, {"kv-store", "server.kv-store"},
 		{"remote-management", "management"}, {"api-keys", "access.api-keys"},
 		{"credential-concurrency", "credentials.concurrency"}, {"credential-in-flight", "credentials.in-flight"},
+		{"claude-account-limit", "account-limits.claude"}, {"gpt-account-limit", "account-limits.gpt"}, {"gemini-account-limit", "account-limits.gemini"},
 		{"force-model-prefix", "routing.force-model-prefix"},
 		{"request-retry", "routing.retry.request-retry"}, {"max-retry-credentials", "routing.retry.max-retry-credentials"},
 		{"max-retry-interval", "routing.retry.max-retry-interval"},
@@ -308,6 +309,9 @@ func (cfg *Config) UnmarshalYAML(node *yaml.Node) error {
 	id, errID := configuredServerID(node)
 	if errID != nil {
 		return errID
+	}
+	if errLimit := validateAccountLimitConfig(root); errLimit != nil {
+		return errLimit
 	}
 	decoded := legacyConfig(*cfg)
 	if err = root.Decode(&decoded); err != nil {
@@ -1166,6 +1170,9 @@ func ValidateV8Config(data []byte) error {
 	if err != nil {
 		return err
 	}
+	if errLimit := validateAccountLimitConfig(flat); errLimit != nil {
+		return errLimit
+	}
 	root = expandConfigAliases(root)
 	allowedRoots := v8AllowedRoots()
 	for _, path := range append(append([]configPath(nil), v8Paths...), v8Aliases...) {
@@ -1220,6 +1227,10 @@ func ValidateV8Config(data []byte) error {
 	if errDecode := decoder.Decode(&cfg); errDecode != nil {
 		return errDecode
 	}
+	return validateV8LegacyConfig(&cfg)
+}
+
+func validateV8LegacyConfig(cfg *legacyConfig) error {
 	if errModels := cfg.Models.Validate(); errModels != nil {
 		return errModels
 	}
@@ -1229,8 +1240,5 @@ func ValidateV8Config(data []byte) error {
 	if errMeta := cfg.Meta.Validate(); errMeta != nil {
 		return errMeta
 	}
-	if errKVStore := cfg.KVStore.Validate(); errKVStore != nil {
-		return errKVStore
-	}
-	return nil
+	return cfg.KVStore.Validate()
 }

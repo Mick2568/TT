@@ -479,9 +479,9 @@ func (m *Manager) Execute(ctx context.Context, providers []string, req cliproxye
 	ctx = m.withCodexClientRequest(ctx, isOpenAIImageExecutionOptions(opts), true, opts.Headers)
 	ctx = coreusage.CaptureIdentity(ctx)
 	ctx = contextWithInFlightScope(ctx, scope)
-	normalized := m.normalizeProviders(providers)
-	if len(normalized) == 0 {
-		return cliproxyexecutor.Response{}, &Error{Code: "provider_not_found", Message: "no provider supplied"}
+	normalized, errLimit := m.normalizeProvidersForExecution(providers)
+	if errLimit != nil {
+		return cliproxyexecutor.Response{}, errLimit
 	}
 	ctx = withRequestRefusedAuths(ctx)
 	ctx = m.withRequestCredentialTrackingForProviders(ctx, normalized, req, opts)
@@ -682,9 +682,9 @@ func (m *Manager) ExecuteCount(ctx context.Context, providers []string, req clip
 	ctx = m.withCodexClientRequest(ctx, false, true, opts.Headers)
 	ctx = coreusage.CaptureIdentity(ctx)
 	ctx = contextWithInFlightScope(ctx, scope)
-	normalized := m.normalizeProviders(providers)
-	if len(normalized) == 0 {
-		return cliproxyexecutor.Response{}, &Error{Code: "provider_not_found", Message: "no provider supplied"}
+	normalized, errLimit := m.normalizeProvidersForExecution(providers)
+	if errLimit != nil {
+		return cliproxyexecutor.Response{}, errLimit
 	}
 	ctx = withRequestRefusedAuths(ctx)
 	ctx = m.withRequestCredentialTrackingForProviders(ctx, normalized, req, opts)
@@ -779,9 +779,9 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 	ctx = m.withCodexClientRequest(ctx, isOpenAIImageExecutionOptions(opts), true, opts.Headers)
 	ctx = coreusage.CaptureIdentity(ctx)
 	ctx = contextWithInFlightScope(ctx, scope)
-	normalized := m.normalizeProviders(providers)
-	if len(normalized) == 0 {
-		return nil, &Error{Code: "provider_not_found", Message: "no provider supplied"}
+	normalized, errLimit := m.normalizeProvidersForExecution(providers)
+	if errLimit != nil {
+		return nil, errLimit
 	}
 	ctx = withRequestRefusedAuths(ctx)
 	ctx = m.withRequestCredentialTrackingForProviders(ctx, normalized, req, opts)

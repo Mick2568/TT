@@ -545,9 +545,9 @@ func (h *Handler) saveTokenRecord(ctx context.Context, record *coreauth.Auth) (s
 	if record == nil {
 		return "", fmt.Errorf("token record is nil")
 	}
+	ctx = h.withAccountLimitConfigContext(ctx)
 	binding, _ := record.Metadata[antigravity.LoginAccountBindingKey].(string)
 	isTargeted := isTargetedOAuthSave(ctx)
-
 	var savedPath string
 	var errSave error
 	var legacyClaudeCredential *coreauth.Auth

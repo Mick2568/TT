@@ -82,7 +82,6 @@ func (s *FileTokenStore) Save(ctx context.Context, auth *cliproxyauth.Auth) (str
 	if errWeight := cliproxyauth.ValidateAuthWeight(auth); errWeight != nil {
 		return "", fmt.Errorf("auth filestore: %w", errWeight)
 	}
-
 	origFileName := strings.TrimSpace(auth.FileName)
 	path, err := s.resolveAuthPath(auth)
 	if err != nil {
@@ -91,91 +90,108 @@ func (s *FileTokenStore) Save(ctx context.Context, auth *cliproxyauth.Auth) (str
 	if path == "" {
 		return "", fmt.Errorf("auth filestore: missing file path attribute for %s", auth.ID)
 	}
-
-	// Runtime updates must not recreate a disabled credential whose source file
-	// was deliberately removed. Login and migration callers explicitly mark the
-	// save when creating a missing disabled credential is intentional.
 	if auth.Disabled && !cliproxyauth.HasAuthCreationIntent(ctx) {
 		if _, statErr := os.Stat(path); os.IsNotExist(statErr) {
 			return "", nil
 		}
 	}
-
+	limitCfg := cliproxyauth.AccountLimitConfigFromContext(ctx)
+	enforceLimit := limitCfg != nil && cliproxyauth.AccountLimitForAuth(limitCfg, auth) > 0
+	if enforceLimit {
+		defer lockAuthDir(filepath.Dir(path))()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if enforceLimit {
+		if errCheck := s.checkLoginAccountLimitLocked(ctx, auth); errCheck != nil {
+			return "", errCheck
+		}
+	}
+	if errWrite := s.writeAuthFileLocked(ctx, auth, path, origFileName); errWrite != nil {
+		return "", errWrite
+	}
+	return path, nil
+}
 
+func (s *FileTokenStore) checkLoginAccountLimitLocked(ctx context.Context, auth *cliproxyauth.Auth) error {
+	limitCfg := cliproxyauth.AccountLimitConfigFromContext(ctx)
+	existing, errList := s.List(ctx)
+	if errList != nil && !os.IsNotExist(errList) {
+		return fmt.Errorf("auth filestore: account limit check failed: %w", errList)
+	}
+	return cliproxyauth.CheckLoginAccountLimit(existing, limitCfg, auth)
+}
+
+func (s *FileTokenStore) writeAuthFileLocked(ctx context.Context, auth *cliproxyauth.Auth, path, origFileName string) error {
 	if binding, _ := auth.Metadata[antigravity.LoginAccountBindingKey].(string); binding != "" && cliproxyauth.HasAuthCreationIntent(ctx) {
 		if errOwner := checkAntigravityFileLoginSave(ctx, path, binding, auth); errOwner != nil {
-			return "", errOwner
+			return errOwner
 		}
 	}
-
-	if err = os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return "", fmt.Errorf("auth filestore: create dir failed: %w", err)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("auth filestore: create dir failed: %w", err)
 	}
-
-	// metadataSetter is a private interface for TokenStorage implementations that support metadata injection.
-	type metadataSetter interface {
-		SetMetadata(map[string]any)
-	}
-
 	if handled, errCodex := cliproxyauth.PersistCodexAuthFile(ctx, path, auth); handled {
 		if errCodex != nil {
-			return "", errCodex
+			return errCodex
 		}
-	} else {
-		switch {
-		case auth.Storage != nil:
-			if auth.Metadata == nil {
-				auth.Metadata = make(map[string]any)
-			}
-			auth.Metadata["disabled"] = auth.Disabled
-			if setter, ok := auth.Storage.(metadataSetter); ok {
-				setter.SetMetadata(auth.Metadata)
-			}
-			if err = auth.Storage.SaveTokenToFile(path); err != nil {
-				return "", err
-			}
-		case auth.Metadata != nil:
-			auth.Metadata["disabled"] = auth.Disabled
-			raw, errMarshal := json.Marshal(auth.Metadata)
-			if errMarshal != nil {
-				return "", fmt.Errorf("auth filestore: marshal metadata failed: %w", errMarshal)
-			}
-			if existing, errRead := os.ReadFile(path); errRead == nil {
-				if jsonEqual(existing, raw) {
-					break
-				}
-			} else if !os.IsNotExist(errRead) {
-				return "", fmt.Errorf("auth filestore: read existing failed: %w", errRead)
-			}
-			if errWrite := misc.WriteFileAtomic(path, raw, 0o600); errWrite != nil {
-				return "", fmt.Errorf("auth filestore: write file failed: %w", errWrite)
-			}
-		default:
-			return "", fmt.Errorf("auth filestore: nothing to persist for %s", auth.ID)
-		}
+	} else if err := s.writeTokenStorageLocked(path, auth); err != nil {
+		return err
 	}
-
 	if auth.Attributes == nil {
 		auth.Attributes = make(map[string]string)
 	}
 	auth.Attributes[cliproxyauth.AttributePath] = path
 	auth.Attributes[cliproxyauth.AttributeSource] = path
 	auth.Attributes[cliproxyauth.AttributeSourceBackend] = cliproxyauth.AuthSourceFile
-
 	baseDir := s.baseDirSnapshot()
 	if legacyPath := cliproxyauth.LegacyExtensionlessAuthPath(auth, path, baseDir, origFileName); legacyPath != "" {
 		_ = os.Remove(legacyPath)
 	}
-
 	if fileName := strings.TrimSpace(auth.FileName); fileName == "" {
 		auth.FileName = cliproxyauth.ResolvePersistedAuthFileName(path, baseDir, auth.ID)
 	} else if !filepath.IsAbs(fileName) && strings.HasSuffix(strings.ToLower(path), ".json") && !strings.HasSuffix(strings.ToLower(fileName), ".json") {
 		auth.FileName = cliproxyauth.EnsureAuthJSONFileName(fileName)
 	}
+	return nil
+}
 
-	return path, nil
+func (s *FileTokenStore) writeTokenStorageLocked(path string, auth *cliproxyauth.Auth) error {
+	type metadataSetter interface {
+		SetMetadata(map[string]any)
+	}
+	switch {
+	case auth.Storage != nil:
+		if auth.Metadata == nil {
+			auth.Metadata = make(map[string]any)
+		}
+		auth.Metadata["disabled"] = auth.Disabled
+		if setter, ok := auth.Storage.(metadataSetter); ok {
+			setter.SetMetadata(auth.Metadata)
+		}
+		if err := auth.Storage.SaveTokenToFile(path); err != nil {
+			return err
+		}
+	case auth.Metadata != nil:
+		auth.Metadata["disabled"] = auth.Disabled
+		raw, errMarshal := json.Marshal(auth.Metadata)
+		if errMarshal != nil {
+			return fmt.Errorf("auth filestore: marshal metadata failed: %w", errMarshal)
+		}
+		if existing, errRead := os.ReadFile(path); errRead == nil {
+			if jsonEqual(existing, raw) {
+				return nil
+			}
+		} else if !os.IsNotExist(errRead) {
+			return fmt.Errorf("auth filestore: read existing failed: %w", errRead)
+		}
+		if errWrite := misc.WriteFileAtomic(path, raw, 0o600); errWrite != nil {
+			return fmt.Errorf("auth filestore: write file failed: %w", errWrite)
+		}
+	default:
+		return fmt.Errorf("auth filestore: nothing to persist for %s", auth.ID)
+	}
+	return nil
 }
 
 // checkAntigravityFileLoginSave runs under the store's save lock to recheck any

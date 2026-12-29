@@ -596,11 +596,7 @@ func (h *Handler) commitAndCompleteBuiltinOAuthSession(ctx context.Context, stat
 	if !alwaysTrackOutcome && !isTargeted {
 		if errSave != nil {
 			log.Errorf("%s: %v", failSaveMessage, errSave)
-			sessionErr := failSaveMessage
-			if errors.Is(errSave, sdkAuth.ErrAntigravityLoginRecovery) {
-				sessionErr = fmt.Sprintf("%s: existing Antigravity credential could not be verified automatically; retry with targeted credential recovery (pass name or auth_index to /v8/management/oauth/auth-url)", failSaveMessage)
-			}
-			FailOAuthSessionCommit(state, sessionErr)
+			FailOAuthSessionCommit(state, oauthSaveFailureMessage(failSaveMessage, errSave))
 			return "", false
 		}
 		CompleteOAuthSession(state)
@@ -608,7 +604,7 @@ func (h *Handler) commitAndCompleteBuiltinOAuthSession(ctx context.Context, stat
 	}
 
 	if errSave != nil && strings.TrimSpace(savedPath) == "" {
-		FailOAuthSessionCommit(state, failSaveMessage)
+		FailOAuthSessionCommit(state, oauthSaveFailureMessage(failSaveMessage, errSave))
 		log.Errorf("%s: %v", failSaveMessage, errSave)
 		return "", false
 	}
@@ -644,6 +640,16 @@ func (h *Handler) commitAndCompleteBuiltinOAuthSession(ctx context.Context, stat
 
 	CompleteOAuthSessionWithOutcome(state, record.ID, savedGrantHash, strings.TrimSpace(savedPath) != "", adopted, hadPrevAuth, prevVersion, prevEpoch, adoptedVersion, adoptedEpoch, adoptErr, verifyErr)
 	return savedPath, true
+}
+
+func oauthSaveFailureMessage(fallback string, errSave error) string {
+	if coreauth.IsAccountLimitExceededError(errSave) {
+		return errSave.Error()
+	}
+	if errors.Is(errSave, sdkAuth.ErrAntigravityLoginRecovery) {
+		return fmt.Sprintf("%s: existing Antigravity credential could not be verified automatically; retry with targeted credential recovery (pass name or auth_index to /v8/management/oauth/auth-url)", fallback)
+	}
+	return fallback
 }
 
 func oauthGrantFingerprint(accessToken, refreshToken, email, accountID string) string {

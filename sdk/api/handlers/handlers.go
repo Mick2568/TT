@@ -66,6 +66,10 @@ const UpstreamAuthenticationRequiredCode = "upstream_authentication_required"
 // credential could not be persisted yet.
 const CredentialSaveFailedCode = "credential_save_failed"
 
+// AccountLimitExceededCode marks requests refused locally because the provider
+// family has more accounts than its configured limit.
+const AccountLimitExceededCode = "account_limit_exceeded"
+
 const idempotencyKeyMetadataKey = "idempotency_key"
 
 const (
@@ -89,6 +93,16 @@ func BuildErrorResponseBody(status int, errText string) []byte {
 // present in err.
 func BuildErrorResponseBodyWithError(status int, errText string, err error) []byte {
 	return buildErrorResponseBodyWithError(status, errText, err, false)
+}
+
+func localCredentialErrorCode(err error) string {
+	if coreauth.IsCredentialSaveFailedError(err) {
+		return CredentialSaveFailedCode
+	}
+	if coreauth.IsAccountLimitExceededError(err) {
+		return AccountLimitExceededCode
+	}
+	return ""
 }
 
 func codedErrorBody(detail ErrorDetail) []byte {
@@ -122,8 +136,8 @@ func buildErrorResponseBodyWithError(status int, errText string, err error, forc
 
 	trimmed := strings.TrimSpace(errText)
 
-	if coreauth.IsCredentialSaveFailedError(err) {
-		return codedErrorBody(ErrorDetail{Message: errText, Type: "server_error", Code: CredentialSaveFailedCode})
+	if code := localCredentialErrorCode(err); code != "" {
+		return codedErrorBody(ErrorDetail{Message: errText, Type: "server_error", Code: code})
 	}
 	if coreauth.IsTerminalAuthError(err) {
 		message := errText

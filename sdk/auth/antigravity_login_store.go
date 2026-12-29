@@ -141,6 +141,9 @@ func saveAntigravityLoginRecord(
 	}
 	// The credential lookup deadline must not become a persistence deadline.
 	saveCtx := context.WithValue(ctx, antigravityManagedSaveKey{}, true)
+	if cfg != nil {
+		saveCtx = coreauth.WithAccountLimitConfig(saveCtx, cfg)
+	}
 	if proof, ok := preparedCtx.Value(antigravityLegacyProofKey{}).(antigravityLegacyProof); ok {
 		saveCtx = context.WithValue(saveCtx, antigravityLegacyProofKey{}, proof)
 	}
