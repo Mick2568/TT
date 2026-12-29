@@ -56,14 +56,14 @@ func IsCredentialSaveFailedError(err error) bool {
 	return errors.As(err, &authErr) && authErr != nil && strings.EqualFold(strings.TrimSpace(authErr.Code), "credential_save_failed")
 }
 
-func credentialSaveFailedForAuth(auth *Auth, now time.Time) bool {
+func credentialSaveFailedForAuth(auth *Auth, now time.Time, policy RefreshPolicy) bool {
 	if auth == nil || auth.Disabled || auth.Status == StatusDisabled {
 		return false
 	}
 	if auth.CredentialSaveFailed {
 		return true
 	}
-	if auth.HasValidAccessToken(now) {
+	if policy.accessTokenServes(auth, now) {
 		return false
 	}
 	if auth.LastError != nil && strings.EqualFold(strings.TrimSpace(auth.LastError.Code), "credential_save_failed") {

@@ -667,6 +667,9 @@ func shouldLogRequest(path string) bool {
 	if path == "/v1/files" || strings.HasSuffix(path, "callback") {
 		return false
 	}
+	if path == "/tt/health" || strings.HasPrefix(path, "/tt/health/") {
+		return false
+	}
 	if strings.HasPrefix(path, "/v0/management") || strings.HasPrefix(path, "/v8/management") || strings.HasPrefix(path, "/management") {
 		return false
 	}

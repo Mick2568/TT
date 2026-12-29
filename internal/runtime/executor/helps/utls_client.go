@@ -490,7 +490,7 @@ func (f *fallbackRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 	if IsAnthropicUpstreamURL(req.URL) {
 		return f.anthropicRoundTripper().RoundTrip(req)
 	}
-	if req.URL.Scheme == "https" && strings.EqualFold(req.URL.Hostname(), "chatgpt.com") {
+	if proxyutil.IsChatGPTUpstreamURL(req.URL) {
 		return f.chrome.RoundTrip(req)
 	}
 	return f.fallbackRoundTripper().RoundTrip(req)

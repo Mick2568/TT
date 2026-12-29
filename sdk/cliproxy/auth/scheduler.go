@@ -1054,7 +1054,7 @@ func isCredentialBlocked(auth *Auth, supportedModelCount int, now time.Time) boo
 	if hasUnauthorizedAuthFailure(auth) {
 		return true
 	}
-	if exp, ok := auth.AccessTokenExpirationTime(); ok && !exp.IsZero() && !exp.After(now) {
+	if exp, ok := auth.servingDeadline(nil); ok && !exp.IsZero() && !exp.After(now) {
 		return true
 	}
 	if auth.Quota.Exceeded && auth.Quota.Reason == "credential_quota" && auth.Quota.NextRecoverAt.After(now) {
@@ -1392,7 +1392,7 @@ func (m *modelScheduler) upsertEntryLocked(meta *scheduledAuthMeta, now time.Tim
 	switch {
 	case !blocked:
 		entry.state = scheduledStateReady
-		exp, _ := entry.auth.AccessTokenExpirationTime()
+		exp, _ := entry.auth.servingDeadline(nil)
 		m.trackTokenExpiry(exp)
 	case reason == blockReasonCooldown:
 		entry.state = scheduledStateCooldown
@@ -1439,7 +1439,7 @@ func (m *modelScheduler) demoteExpiredTokensLocked(now time.Time) bool {
 		if entry == nil || entry.auth == nil || entry.state != scheduledStateReady {
 			continue
 		}
-		exp, ok := entry.auth.AccessTokenExpirationTime()
+		exp, ok := entry.auth.servingDeadline(nil)
 		if ok && !exp.IsZero() && !exp.After(now) {
 			blocked, reason, next := isAuthBlockedForModel(entry.auth, m.modelKey, now)
 			if blocked {
@@ -1464,7 +1464,7 @@ func (m *modelScheduler) demoteExpiredTokensLocked(now time.Time) bool {
 }
 
 // promoteExpiredLocked reevaluates blocked auths whose retry time has elapsed
-// and demotes ready auths whose access token has expired.
+// and demotes ready auths whose access token can no longer serve.
 func (m *modelScheduler) promoteExpiredLocked(now time.Time) {
 	if m == nil {
 		return
@@ -1482,7 +1482,7 @@ func (m *modelScheduler) promoteExpiredLocked(now time.Time) {
 		case !blocked:
 			entry.state = scheduledStateReady
 			entry.nextRetryAt = time.Time{}
-			exp, _ := entry.auth.AccessTokenExpirationTime()
+			exp, _ := entry.auth.servingDeadline(nil)
 			m.trackTokenExpiry(exp)
 		case reason == blockReasonCooldown:
 			entry.state = scheduledStateCooldown

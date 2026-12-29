@@ -4973,7 +4973,7 @@ func isLoginRejected(auth *Auth, now time.Time) bool {
 		return statusCodeFromResult(auth.LastError) == http.StatusUnauthorized
 	}
 	return !strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") && isRefusedRefreshFor(auth.Provider, auth.RefreshError) &&
-		(rejected || !auth.HasValidAccessToken(now))
+		(rejected || !RefreshPolicy{}.accessTokenServes(auth, now))
 }
 
 // settleReissuedToken forgets the renewal once a request succeeds: the token is

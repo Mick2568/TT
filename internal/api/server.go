@@ -120,6 +120,11 @@ type Server struct {
 
 	exampleAPIKeySafeModeEnabled bool
 	exampleAPIKeySafeModeActive  atomic.Bool
+
+	healthProxyChecker providerHealthProxyChecker
+	healthLogMu        sync.Mutex
+	healthLogSeen      map[string]providerHealthLogState
+	healthNow          func() time.Time
 }
 
 // NewServer creates and initializes a new API server instance.
@@ -181,6 +186,9 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 		wsRoutes:                     make(map[string]struct{}),
 		pluginHost:                   optionState.pluginHost,
 		exampleAPIKeySafeModeEnabled: optionState.exampleAPIKeySafeMode,
+		healthProxyChecker:           newProviderHealthProxyChecker(),
+		healthLogSeen:                make(map[string]providerHealthLogState),
+		healthNow:                    time.Now,
 	}
 
 	// Resolve the interceptor host once so startup and reload share the same

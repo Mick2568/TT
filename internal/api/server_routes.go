@@ -55,6 +55,10 @@ func (s *Server) setupRoutes() {
 	s.engine.GET("/healthz", healthzHandler)
 	s.engine.HEAD("/healthz", healthzHandler)
 
+	healthAuth := s.providerHealthAuthMiddleware()
+	s.engine.GET("/tt/health/:provider", healthAuth, s.providerHealth)
+	s.engine.HEAD("/tt/health/:provider", healthAuth, s.providerHealth)
+
 	s.engine.GET("/management.html", s.serveManagementControlPanel)
 	openaiHandlers := openai.NewOpenAIAPIHandler(s.handlers)
 	geminiHandlers := gemini.NewGeminiAPIHandler(s.handlers)
