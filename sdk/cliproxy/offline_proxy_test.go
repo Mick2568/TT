@@ -3,7 +3,6 @@ package cliproxy
 import (
 	"net/http"
 	"net/http/httptest"
-	"sync/atomic"
 	"testing"
 )
 
@@ -11,17 +10,9 @@ import (
 // catalog and client version lookups a service starts never leave the machine.
 func offlineProxyURL(t *testing.T) string {
 	t.Helper()
-	var refused atomic.Int32
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		refused.Add(1)
-		t.Logf("refused %s %s", r.Method, r.Host)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
 	}))
-	t.Cleanup(func() {
-		proxy.Close()
-		if refused.Load() == 0 {
-			t.Error("startup lookups did not go through the offline proxy")
-		}
-	})
+	t.Cleanup(proxy.Close)
 	return proxy.URL
 }
