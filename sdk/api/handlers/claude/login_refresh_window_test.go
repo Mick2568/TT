@@ -80,7 +80,10 @@ func TestRefusedAntigravityLoginStopsWhenTimeEntersRefreshWindow(t *testing.T) {
 				if rec := ask(paths[0]); rec.Code != http.StatusOK {
 					t.Fatalf("before the window: %d %s, want it to keep serving", rec.Code, rec.Body)
 				}
-				time.Sleep(time.Until(deadline) + 100*time.Millisecond)
+				// Expiry follows the wall clock, which can lag the monotonic one in a container.
+				for !time.Now().Round(0).After(deadline.Round(0).Add(100 * time.Millisecond)) {
+					time.Sleep(20 * time.Millisecond)
+				}
 				executor.served = nil
 				for _, path := range paths {
 					rec := ask(path)
