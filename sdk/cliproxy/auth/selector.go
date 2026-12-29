@@ -1235,6 +1235,9 @@ func isAuthBlockedForModelWithOptions(ctx context.Context, auth *Auth, model str
 		if exp, ok := auth.AccessTokenExpirationTimeForRequest(ctx, clientHeaders...); ok && !exp.IsZero() && !exp.After(now) {
 			return true, blockReasonOther, time.Time{}
 		}
+		if auth.RequiresSignIn && isAntigravityProvider(auth.Provider) && isLoginRejected(auth, now) {
+			return true, blockReasonOther, time.Time{}
+		}
 	}
 	if authForce := effectiveAuthForceUntil(auth); authForce.After(now) && auth.NextRetryAfter.After(now) {
 		next := authForce

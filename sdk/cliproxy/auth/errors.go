@@ -329,7 +329,7 @@ func (c *CredentialBlockingSummary) recordOverlap(candidate *Auth, now time.Time
 	if isLoginRejected(candidate, now) {
 		c.loginRejected++
 	}
-	if credentialSaveFailedForAuth(candidate, now) {
+	if credentialSaveFailedForAuth(candidate, now, RefreshPolicy{}) {
 		c.credentialSaveFailed++
 	}
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/refreshstate"
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/proxyutil"
 )
 
 type healthProbeFunc func(context.Context, string) bool
@@ -56,6 +57,13 @@ func newHealthTestManager(t *testing.T, cfg *internalconfig.Config) *Manager {
 	}
 	m.SetConfig(cfg)
 	return m
+}
+
+func requireHealthProxy(t *testing.T) *internalconfig.Config {
+	t.Helper()
+	proxyutil.SetRequireProxy(true)
+	t.Cleanup(func() { proxyutil.SetRequireProxy(false) })
+	return &internalconfig.Config{SDKConfig: internalconfig.SDKConfig{RequireProxy: true}}
 }
 
 func activeHealthAuth(id, provider string, now time.Time) *Auth {
@@ -207,7 +215,7 @@ func TestFamilyHealthReasonsProxyAndCodes(t *testing.T) {
 		{
 			name: "proxy_not_configured", want: HealthReasonProxyNotConfigured,
 			setup: func(t *testing.T, now time.Time) (*Manager, *internalconfig.Config, *healthProbeStub) {
-				cfg := &internalconfig.Config{SDKConfig: internalconfig.SDKConfig{RequireProxy: true}}
+				cfg := requireHealthProxy(t)
 				m := newHealthTestManager(t, cfg)
 				registerHealthAuth(t, m, activeHealthAuth("proxy-missing", "claude", now))
 				return m, cfg, &healthProbeStub{}
@@ -417,14 +425,27 @@ func TestFamilyHealthProxyEnvironmentAndErrors(t *testing.T) {
 		t.Setenv("HTTPS_PROXY", "http://env-proxy.example:8080")
 		t.Setenv("https_proxy", "http://env-proxy.example:8080")
 		m := newHealthTestManager(t, nil)
-		registerHealthAuth(t, m, activeHealthAuth("a", "claude", now))
+		registerHealthAuth(t, m, activeHealthAuth("a", "antigravity", now))
 		probe := &healthProbeStub{results: map[string]bool{"env-proxy.example:8080": true}}
-		got := m.FamilyHealth(context.Background(), FamilyClaude, now, &internalconfig.Config{}, probe)
+		got := m.FamilyHealth(context.Background(), FamilyGemini, now, &internalconfig.Config{}, probe)
 		if !got.Healthy {
 			t.Fatalf("health = %+v, want healthy", got)
 		}
 		if calls := probe.Calls(); len(calls) != 1 || calls[0] != "env-proxy.example:8080" {
 			t.Fatalf("probe calls = %v, want env proxy", calls)
+		}
+	})
+	t.Run("env_proxy_is_ignored_like_the_claude_and_gpt_transports", func(t *testing.T) {
+		clearHealthProxyEnv(t)
+		t.Setenv("HTTPS_PROXY", "http://env-proxy.example:8080")
+		for provider, family := range map[string]string{"claude": FamilyClaude, "codex": FamilyGPT} {
+			m := newHealthTestManager(t, nil)
+			registerHealthAuth(t, m, activeHealthAuth("env-"+provider, provider, now))
+			probe := &healthProbeStub{results: map[string]bool{}}
+			got := m.FamilyHealth(context.Background(), family, now, &internalconfig.Config{}, probe)
+			if calls := probe.Calls(); !got.Healthy || len(calls) != 0 {
+				t.Fatalf("%s health = %+v, probe calls = %v, want healthy without a probe", provider, got, calls)
+			}
 		}
 	})
 	t.Run("malformed_proxy_is_unreachable_without_probe", func(t *testing.T) {
@@ -444,7 +465,7 @@ func TestFamilyHealthProxyEnvironmentAndErrors(t *testing.T) {
 	})
 	t.Run("require_proxy_without_setting_is_not_configured", func(t *testing.T) {
 		clearHealthProxyEnv(t)
-		cfg := &internalconfig.Config{SDKConfig: internalconfig.SDKConfig{RequireProxy: true}}
+		cfg := requireHealthProxy(t)
 		m := newHealthTestManager(t, cfg)
 		registerHealthAuth(t, m, activeHealthAuth("a", "claude", now))
 		probe := &healthProbeStub{results: map[string]bool{}}
@@ -458,7 +479,7 @@ func TestFamilyHealthProxyEnvironmentAndErrors(t *testing.T) {
 	})
 	t.Run("explicit_direct_with_require_proxy_is_not_configured", func(t *testing.T) {
 		clearHealthProxyEnv(t)
-		cfg := &internalconfig.Config{SDKConfig: internalconfig.SDKConfig{RequireProxy: true}}
+		cfg := requireHealthProxy(t)
 		m := newHealthTestManager(t, cfg)
 		a := activeHealthAuth("a", "claude", now)
 		a.ProxyURL = "direct"
@@ -574,5 +595,42 @@ func TestFamilyHealthRecordNotSavedFlag(t *testing.T) {
 	got = m.FamilyHealth(context.Background(), FamilyClaude, now, nil, nil)
 	if !got.Healthy || !got.RecordNotSaved {
 		t.Fatalf("health with live token = %+v, want healthy with record_not_saved", got)
+	}
+}
+
+// Antigravity requests insist on a refresh for the last minutes of the access
+// token, so a refused login stops there and not at the expiry.
+func TestFamilyHealthAntigravityRefreshWindow(t *testing.T) {
+	now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	refused := &Error{HTTPStatus: 400, Message: `token refresh failed with status 400: {"error":"invalid_grant"}`}
+	lead := &internalconfig.Config{}
+	lead.Antigravity.RefreshLead = "10m"
+	for _, tc := range []struct {
+		name    string
+		left    time.Duration
+		failure *Error
+		cfg     *internalconfig.Config
+		reason  string
+	}{
+		{"refused_inside_window", 3 * time.Minute, refused, nil, HealthReasonLoginRequired},
+		{"refused_before_window", 6 * time.Minute, refused, nil, ""},
+		{"refused_inside_configured_window", 6 * time.Minute, refused, lead, HealthReasonLoginRequired},
+		{"unsaved_registration_inside_window", 3 * time.Minute, CredentialSaveFailedError(), nil, HealthReasonCredentialSaveFailed},
+		{"refresh_due_inside_window", 3 * time.Minute, nil, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearHealthProxyEnv(t)
+			m := newHealthTestManager(t, tc.cfg)
+			a := activeHealthAuth("window", "antigravity", now)
+			a.Metadata["expired"] = now.Add(tc.left).Format(time.RFC3339)
+			if tc.failure != nil {
+				ApplyCredentialRefreshFailure(a, tc.failure, now, RefreshFailureOptions{})
+			}
+			registerHealthAuth(t, m, a)
+			got := m.FamilyHealth(context.Background(), FamilyGemini, now, tc.cfg, nil)
+			if got.Reason != tc.reason || got.Healthy != (tc.reason == "") {
+				t.Fatalf("health = %+v, want reason %q", got, tc.reason)
+			}
+		})
 	}
 }

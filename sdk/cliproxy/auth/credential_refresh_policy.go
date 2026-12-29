@@ -57,6 +57,13 @@ func (p RefreshPolicy) AntigravityRequestTokenReady(a *Auth, now time.Time) bool
 	return ok && expiry.After(now.Add(p.AntigravityRequestWindow()))
 }
 
+// accessTokenServes reports whether the access token alone can still carry
+// requests. Antigravity insists on a refresh some time before it expires.
+func (p RefreshPolicy) accessTokenServes(a *Auth, now time.Time) bool {
+	return a.HasValidAccessToken(now) &&
+		(!isAntigravityProvider(a.Provider) || a.AuthKind() == AuthKindAPIKey || p.AntigravityRequestTokenReady(a, now))
+}
+
 // NextTokenRefresh returns the next check based on the observed token lifetime.
 func NextTokenRefresh(now, last, expiry time.Time, preferred time.Duration, lead *time.Duration) (time.Time, bool) {
 	var next time.Time
