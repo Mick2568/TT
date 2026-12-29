@@ -10,7 +10,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
@@ -41,7 +40,7 @@ func startReloginWithPendingCatalog(t *testing.T, change func(map[string]any)) *
 		metadata:           metadata,
 	}
 	h.waitFor("first catalog", func() bool { return h.serves(reloginModel) && h.serves("gemini-4-neon") })
-	h.svc.WaitAntigravityProbes()
+	h.waitForCatalogWork()
 
 	gate := make(chan struct{})
 	var once sync.Once
@@ -49,7 +48,6 @@ func startReloginWithPendingCatalog(t *testing.T, change func(map[string]any)) *
 	t.Cleanup(h.release)
 	backend.mu.Lock()
 	backend.catalogGate = gate
-	calls := backend.catalogCalls
 	backend.mu.Unlock()
 
 	metadata["refresh_token"] = "second-login"
@@ -61,7 +59,7 @@ func startReloginWithPendingCatalog(t *testing.T, change func(map[string]any)) *
 	h.waitFor("catalog request for the new login", func() bool {
 		backend.mu.Lock()
 		defer backend.mu.Unlock()
-		return backend.catalogCalls > calls
+		return slices.Contains(backend.catalogAuth, "Bearer access-second-login")
 	})
 	return h
 }
@@ -155,7 +153,7 @@ func TestAntigravityReloginStillRemovesDisabledOrDeletedAccount(t *testing.T) {
 			remove(t, h)
 			h.waitFor("models to be removed", func() bool { return len(h.clientModels()) == 0 })
 			h.release()
-			h.svc.WaitAntigravityProbes()
+			h.waitForCatalogWork()
 			if models := h.clientModels(); len(models) != 0 {
 				t.Fatalf("late catalog restored %v", models)
 			}
@@ -176,7 +174,7 @@ func TestAntigravityLazyReloginFetchesNewCatalogOnRequest(t *testing.T) {
 	// A discovery that overlaps the file being loaded is discarded, so each step
 	// waits for loading to settle before it checks the result.
 	h.waitFor("first login to serve", func() bool { return h.chat(reloginModel).status == http.StatusOK && h.serves("gemini-4-neon") })
-	h.svc.WaitAntigravityProbes()
+	h.waitForCatalogWork()
 
 	h.setCatalog(http.StatusOK, reloginModel)
 	metadata["refresh_token"], metadata["access_token"] = "second-login", "access-second-login"
@@ -195,7 +193,6 @@ type routeSwitch struct {
 	svc      *Service
 	auth     *coreauth.Auth
 	oldEpoch uint64
-	now      time.Time
 	// refuse makes the new route fail at once; otherwise its catalog never arrives.
 	refuse atomic.Bool
 }
@@ -207,9 +204,7 @@ func startRouteSwitch(t *testing.T, change func(*coreauth.Auth)) *routeSwitch {
 	resetAntigravityCapabilityCache()
 	t.Setenv("USE_AICODE", "")
 	t.Setenv("AICODE_ENDPOINT_URL", "")
-	r := &routeSwitch{now: time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)}
-	originalNow := antigravityNowFunc
-	antigravityNowFunc = func() time.Time { return r.now }
+	r := &routeSwitch{}
 
 	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -241,7 +236,6 @@ func startRouteSwitch(t *testing.T, change func(*coreauth.Auth)) *routeSwitch {
 		second.Close()
 		first.Close()
 		registry.GetGlobalRegistry().UnregisterClient(registered.ID)
-		antigravityNowFunc = originalNow
 		resetAntigravityCapabilityCache()
 	})
 	r.svc.registerModelsForAuth(t.Context(), registered)
@@ -303,9 +297,12 @@ func TestAntigravityReloadDoesNotReviveModelsWaitingToBeRevoked(t *testing.T) {
 		t.Fatal("the removal was meant to miss")
 	}
 
-	// The next catalog request hangs, so only the reload decides what is served.
+	// End the failure backoff and let the next catalog request hang, so only the
+	// reload decides what is served.
 	r.refuse.Store(false)
-	r.now = r.now.Add(antigravityCapabilityRetryMax + time.Minute)
+	antigravityCapabilityMu.Lock()
+	delete(antigravityCapabilityCache, r.svc.antigravityCapabilityKey(r.auth))
+	antigravityCapabilityMu.Unlock()
 	if r.servesAfterReload(t) {
 		t.Fatal("reload brought back models that were waiting to be revoked")
 	}

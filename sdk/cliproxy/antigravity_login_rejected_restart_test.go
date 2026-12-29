@@ -35,6 +35,7 @@ type fakeAuthUpstream struct {
 	catalogModels   []string
 	catalogStatus   int
 	catalogCalls    int
+	catalogAuth     []string
 	catalogGate     chan struct{} // when set, catalog replies wait until it closes
 	generationCalls int
 	inferenceAuth   []string
@@ -54,7 +55,7 @@ func (f *fakeAuthUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/token", "/v1/oauth/token", "/oauth/token", "/api/accounts/oauth/token":
 		f.serveToken(w)
 	case "/v1internal:fetchAvailableModels":
-		f.serveAntigravityCatalog(w)
+		f.serveAntigravityCatalog(w, r)
 	case "/v1internal:generateContent":
 		f.serveAntigravityGeneration(w, r, false)
 	case "/v1internal:streamGenerateContent":
@@ -74,9 +75,10 @@ func (f *fakeAuthUpstream) serveToken(w http.ResponseWriter) {
 	writeTestJSON(w, status, body)
 }
 
-func (f *fakeAuthUpstream) serveAntigravityCatalog(w http.ResponseWriter) {
+func (f *fakeAuthUpstream) serveAntigravityCatalog(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.catalogCalls++
+	f.catalogAuth = append(f.catalogAuth, r.Header.Get("Authorization"))
 	gate := f.catalogGate
 	f.mu.Unlock()
 	if gate != nil {
@@ -284,7 +286,7 @@ func (h *realServiceHarness) stop() {
 			}
 		}
 		// Catalog persistence outlives Run and still writes to the temporary login directory.
-		h.svc.WaitAntigravityProbes()
+		h.waitForCatalogWork()
 		for _, id := range h.authIDs {
 			registry.GetGlobalRegistry().UnregisterClient(id)
 		}
@@ -327,6 +329,17 @@ func (h *realServiceHarness) waitForInitialRegistration(registered <-chan string
 			h.t.Fatalf("timed out waiting for model registration of %v", pending)
 		}
 	}
+}
+
+// waitForCatalogWork waits until no catalog refresh or persistence is active.
+// WaitAntigravityProbes must not run while the service can still queue work.
+func (h *realServiceHarness) waitForCatalogWork() {
+	h.t.Helper()
+	h.waitFor("catalog work to finish", func() bool {
+		h.svc.antigravityProbeMu.Lock()
+		defer h.svc.antigravityProbeMu.Unlock()
+		return len(h.svc.antigravityRefreshPending) == 0 && len(h.svc.antigravityPersistPending) == 0
+	})
 }
 
 func (h *realServiceHarness) waitFor(desc string, fn func() bool) {
