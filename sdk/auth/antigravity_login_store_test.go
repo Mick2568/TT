@@ -57,7 +57,7 @@ func TestAntigravityLoginFileReusesProvenLegacyIdentity(t *testing.T) {
 				if errPrepare != nil {
 					t.Fatal(errPrepare)
 				}
-				if saved, errReplace := store.Save(coreauth.WithAuthCreationIntent(ctx), record); errReplace != nil || saved != path {
+				if saved, errReplace := store.Save(coreauth.WithAccountLimitConfig(coreauth.WithAuthCreationIntent(ctx), &config.Config{GeminiAccountLimit: 1}), record); errReplace != nil || saved != path {
 					t.Fatalf("legacy file not refreshed in place: %s, %v", saved, errReplace)
 				}
 			}

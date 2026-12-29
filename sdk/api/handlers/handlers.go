@@ -68,7 +68,7 @@ const CredentialSaveFailedCode = "credential_save_failed"
 
 // AccountLimitExceededCode marks requests refused locally because the provider
 // family has more accounts than its configured limit.
-const AccountLimitExceededCode = "account_limit_exceeded"
+const AccountLimitExceededCode = coreauth.AccountLimitExceededCode
 
 const idempotencyKeyMetadataKey = "idempotency_key"
 

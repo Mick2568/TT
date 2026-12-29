@@ -18,7 +18,7 @@ const (
 	FamilyGPT    = "gpt"
 	FamilyGemini = "gemini"
 
-	HealthReasonAccountLimitExceeded = "account_limit_exceeded"
+	HealthReasonAccountLimitExceeded = AccountLimitExceededCode
 	HealthReasonNoAccount            = "no_account"
 	HealthReasonCredentialSaveFailed = "credential_save_failed"
 	HealthReasonLoginRequired        = "login_required"

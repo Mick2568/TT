@@ -377,6 +377,7 @@ func (h *Host) persistCommandLineAuths(ctx context.Context, auths []pluginapi.Au
 			setter.SetBaseDir(summary.AuthDir)
 		}
 	}
+	ctx = coreauth.WithAccountLimitConfig(ctx, h.currentRuntimeConfig())
 	savedPaths := make([]string, 0, len(auths))
 	for index, authData := range auths {
 		record := h.AuthDataToCoreAuth(authData, "", "")

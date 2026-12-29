@@ -260,6 +260,7 @@ func (h *Handler) reloadSnapshotConfigLocked() configReloadSnapshot {
 		return configReloadSnapshot{}
 	}
 	h.reloadGeneration++
+	h.savedCfg = h.cfg.CloneForRuntime()
 	return configReloadSnapshot{
 		cfg:        h.cfg.CloneForRuntime(),
 		generation: h.reloadGeneration,
@@ -543,15 +544,6 @@ func (h *Handler) rejectAccountLimitConfigChangeLocked(c *gin.Context, newCfg *c
 	return rejectAccountLimitConfigChange(c, h.accountLimitAuthsLocked(), h.savedCfg, newCfg)
 }
 
-func (h *Handler) setConfigLocked(cfg *config.Config) {
-	h.cfg = cfg
-	if cfg != nil {
-		h.savedCfg = cfg.CloneForRuntime()
-	} else {
-		h.savedCfg = nil
-	}
-}
-
 // persistLocked saves the current in-memory config to disk.
 // It expects the caller to hold h.mu.
 func (h *Handler) persistLocked(c *gin.Context) bool {
@@ -565,9 +557,6 @@ func (h *Handler) persistLocked(c *gin.Context) bool {
 	if err := config.SaveConfigPreserveComments(h.configFilePath, h.cfg, c.GetBool(ConfigV8ContextKey)); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to save config: %v", err)})
 		return false
-	}
-	if h.cfg != nil {
-		h.savedCfg = h.cfg.CloneForRuntime()
 	}
 	snapshot := h.reloadSnapshotConfigLocked()
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})

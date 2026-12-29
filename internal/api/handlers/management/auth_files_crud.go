@@ -316,8 +316,7 @@ func (h *Handler) writeAuthFile(ctx context.Context, name string, data []byte) e
 	if err != nil {
 		return err
 	}
-	cfg := h.configSnapshot()
-	return h.withUploadAccountLimit(ctx, dst, cfg, []*coreauth.Auth{auth}, func() error {
+	return sdkAuth.WriteAuthFileWithinAccountLimit(ctx, h.configSnapshot(), dst, []*coreauth.Auth{auth}, func() error {
 		release := h.beginSIWCFileMutation(ctx, dst)
 		defer release()
 		if errWrite := h.writeAuthFileBytes(dst, data, auth); errWrite != nil {
@@ -352,9 +351,8 @@ func (h *Handler) writeAuthFileV8(ctx context.Context, name string, data []byte)
 		return errBuild
 	}
 	needCodexLock := h.shouldLockCodexAuthFileV8(dst, metadata, auths)
-	cfg := h.configSnapshot()
 
-	return h.withUploadAccountLimit(ctx, dst, cfg, auths, func() error {
+	return sdkAuth.WriteAuthFileWithinAccountLimit(ctx, h.configSnapshot(), dst, auths, func() error {
 		release := h.beginSIWCFileMutation(ctx, dst)
 		defer release()
 

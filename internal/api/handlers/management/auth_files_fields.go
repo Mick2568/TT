@@ -545,7 +545,6 @@ func (h *Handler) saveTokenRecord(ctx context.Context, record *coreauth.Auth) (s
 	if record == nil {
 		return "", fmt.Errorf("token record is nil")
 	}
-	ctx = h.withAccountLimitConfigContext(ctx)
 	binding, _ := record.Metadata[antigravity.LoginAccountBindingKey].(string)
 	isTargeted := isTargetedOAuthSave(ctx)
 
@@ -652,7 +651,7 @@ func (h *Handler) saveTokenRecord(ctx context.Context, record *coreauth.Auth) (s
 				return "", fmt.Errorf("post-auth hook failed: %w", errHook)
 			}
 		}
-		savedPath, errSave = store.Save(coreauth.WithAuthCreationIntent(ctx), record)
+		savedPath, errSave = store.Save(h.withAccountLimitConfigContext(coreauth.WithAuthCreationIntent(ctx)), record)
 		if errSave != nil {
 			return savedPath, errSave
 		}

@@ -118,6 +118,10 @@ func (s *FileTokenStore) Save(ctx context.Context, auth *cliproxyauth.Auth) (str
 }
 
 func (s *FileTokenStore) checkLoginAccountLimitLocked(ctx context.Context, auth *cliproxyauth.Auth) error {
+	if _, proven := ctx.Value(antigravityLegacyProofKey{}).(antigravityLegacyProof); proven {
+		// The write replaces the proven file of this account and rechecks the proof.
+		return nil
+	}
 	limitCfg := cliproxyauth.AccountLimitConfigFromContext(ctx)
 	existing, errList := s.List(ctx)
 	if errList != nil && !os.IsNotExist(errList) {
