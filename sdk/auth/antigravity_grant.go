@@ -11,6 +11,7 @@ import (
 
 	"github.com/MoeForge/moego/json"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/antigravity"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -38,6 +39,12 @@ type AntigravityGrantError struct {
 }
 
 func (e *AntigravityGrantError) Error() string { return e.message }
+func (e *AntigravityGrantError) ResponseBody() []byte {
+	if e == nil {
+		return nil
+	}
+	return e.Body
+}
 func (e *AntigravityGrantError) StatusCode() int {
 	if e.terminal != "" {
 		return http.StatusUnauthorized
@@ -66,9 +73,42 @@ func ExchangeAntigravityGrant(ctx context.Context, client *http.Client, refreshT
 // ExchangeAntigravityGrantForMetadata exchanges one refresh token using the OAuth client
 // credentials matching metadata (Unified vs legacy Consumer).
 func ExchangeAntigravityGrantForMetadata(ctx context.Context, client *http.Client, refreshToken string, metadata map[string]any, now func() time.Time) (*AntigravityGrant, error) {
-	form := antigravityRefreshFormForMetadata(refreshToken, metadata)
+	return exchangeAntigravityGrantCore(ctx, client, refreshToken, metadata, "", false, now)
+}
 
-	httpReq, errReq := http.NewRequestWithContext(ctx, http.MethodPost, antigravity.TokenEndpoint, strings.NewReader(form.Encode()))
+// AntigravityExchangeOptions selects the OAuth client and endpoint for a
+// credential refresh.
+type AntigravityExchangeOptions struct {
+	Metadata     map[string]any
+	TokenURL     string
+	LegacyClient bool
+	Now          func() time.Time
+}
+
+// ExchangeAntigravityGrantForAuth checks the rejection journal before sending
+// and records an explicit provider refusal afterwards.
+func ExchangeAntigravityGrantForAuth(ctx context.Context, client *http.Client, auth *coreauth.Auth, refreshToken string, opts AntigravityExchangeOptions) (*AntigravityGrant, error) {
+	if errState := checkCredentialRefreshAllowed("antigravity", auth, refreshToken); errState != nil {
+		return nil, errState
+	}
+	grant, errGrant := exchangeAntigravityGrantCore(ctx, client, refreshToken, opts.Metadata, opts.TokenURL, opts.LegacyClient, opts.Now)
+	if errGrant != nil {
+		recordCredentialRefreshRejection("antigravity", auth, refreshToken, errGrant)
+	}
+	return grant, errGrant
+}
+
+func exchangeAntigravityGrantCore(ctx context.Context, client *http.Client, refreshToken string, metadata map[string]any, tokenURL string, legacyClient bool, now func() time.Time) (*AntigravityGrant, error) {
+	form := antigravityRefreshFormForMetadata(refreshToken, metadata)
+	if legacyClient {
+		form.Set("client_id", antigravity.ClientID)
+		form.Set("client_secret", antigravity.ClientSecret)
+	}
+	endpoint := strings.TrimSpace(tokenURL)
+	if endpoint == "" {
+		endpoint = antigravity.TokenEndpoint
+	}
+	httpReq, errReq := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if errReq != nil {
 		return nil, errReq
 	}
@@ -76,6 +116,9 @@ func ExchangeAntigravityGrantForMetadata(ctx context.Context, client *http.Clien
 	// Leave User-Agent unset so net/http emits Go-http-client/2.0 on HTTP/2
 	// and Go-http-client/1.1 on HTTP/1.1, matching the negotiated wire protocol.
 
+	if now == nil {
+		now = time.Now
+	}
 	reqStart := now()
 	httpResp, errDo := client.Do(httpReq)
 	if errDo != nil {

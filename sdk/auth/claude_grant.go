@@ -20,6 +20,9 @@ func RefreshClaude(ctx context.Context, cfg *config.Config, auth *cliproxyauth.A
 	if refreshToken == "" {
 		return auth, nil
 	}
+	if errState := checkCredentialRefreshAllowed("claude", auth, refreshToken); errState != nil {
+		return nil, errState
+	}
 	var td *claudeauth.ClaudeTokenData
 	var err error
 	if exchange != nil {
@@ -28,6 +31,7 @@ func RefreshClaude(ctx context.Context, cfg *config.Config, auth *cliproxyauth.A
 		td, err = NewClaudeGrantClient(cfg, auth.ProxyURL, client).RefreshTokensWithRetry(ctx, refreshToken, 3)
 	}
 	if err != nil {
+		recordCredentialRefreshRejection("claude", auth, refreshToken, err)
 		return nil, err
 	}
 	claudeauth.EnsureMetadataMap(&auth.Metadata)

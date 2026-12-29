@@ -597,13 +597,40 @@ func (h *Handler) removeAuthFile(path string) error {
 		return errRead
 	}
 	if !codex.IsLoginFile(data) {
-		return os.Remove(path)
+		if errRemove := os.Remove(path); errRemove != nil {
+			return errRemove
+		}
+		clearDeletedAuthRefreshState(path, data)
+		return nil
 	}
-	return codex.WithFileLock(path, func() error {
+	if errRemove := codex.WithFileLock(path, func() error {
 		if errRevoke := h.revokeCodexRefreshReceipts(path); errRevoke != nil {
 			return errRevoke
 		}
 		return os.Remove(path)
+	}); errRemove != nil {
+		return errRemove
+	}
+	clearDeletedAuthRefreshState(path, data)
+	return nil
+}
+
+func clearDeletedAuthRefreshState(path string, data []byte) {
+	var metadata map[string]any
+	if len(bytes.TrimSpace(data)) == 0 || json.Unmarshal(data, &metadata) != nil {
+		return
+	}
+	provider, _ := metadata["type"].(string)
+	if strings.TrimSpace(provider) == "" {
+		return
+	}
+	coreauth.ClearCredentialRefreshState(&coreauth.Auth{
+		Provider: provider,
+		Attributes: map[string]string{
+			coreauth.AttributePath:   path,
+			coreauth.AttributeSource: path,
+		},
+		Metadata: metadata,
 	})
 }
 

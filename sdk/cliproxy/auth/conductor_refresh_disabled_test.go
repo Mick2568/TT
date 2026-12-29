@@ -289,7 +289,7 @@ func TestRefreshAuthForRequest_ClaudeExpiredRefreshToken_RequiresSignIn(t *testi
 	}
 }
 
-func TestRefreshAuthForRequest_ClaudeGenericInvalidGrant_StillRetries(t *testing.T) {
+func TestRefreshAuthForRequest_ClaudeGenericInvalidGrant_RequiresSignIn(t *testing.T) {
 	ctx := context.Background()
 	manager := NewManager(nil, &RoundRobinSelector{}, nil)
 	executor := &mockOAuthErrorExecutor{
@@ -315,23 +315,29 @@ func TestRefreshAuthForRequest_ClaudeGenericInvalidGrant_StillRetries(t *testing
 		t.Fatalf("Register error: %v", err)
 	}
 
-	t0 := time.Now()
 	_, _ = manager.refreshAuthForRequest(ctx, auth.ID, "")
 	manager.mu.RLock()
 	current := manager.auths[auth.ID].Clone()
 	manager.mu.RUnlock()
 
-	if current.RequiresSignIn {
-		t.Fatal("RequiresSignIn = true, want false for generic Claude invalid_grant")
+	if !current.RequiresSignIn {
+		t.Fatal("RequiresSignIn = false, want true for generic Claude invalid_grant")
 	}
-	if current.StatusMessage != "invalid grant (retrying)" {
-		t.Fatalf("StatusMessage = %q, want %q", current.StatusMessage, "invalid grant (retrying)")
+	if current.RejectedRefreshToken != "refresh-1" {
+		t.Fatalf("RejectedRefreshToken = %q, want refresh-1", current.RejectedRefreshToken)
 	}
-	if current.RefreshFailures != 1 {
-		t.Fatalf("RefreshFailures = %d, want 1", current.RefreshFailures)
+	if current.StatusMessage != "unauthorized (refresh token invalid)" {
+		t.Fatalf("StatusMessage = %q, want %q", current.StatusMessage, "unauthorized (refresh token invalid)")
 	}
-	if diff := current.NextRefreshAfter.Sub(t0); diff < 50*time.Second || diff > 70*time.Second {
-		t.Fatalf("NextRefreshAfter backoff = %v, want ~1m", diff)
+	if current.RefreshError == nil || current.RefreshError.Code != "invalid_grant" || current.RefreshError.Retryable {
+		t.Fatalf("RefreshError = %+v, want non-retryable invalid_grant", current.RefreshError)
+	}
+	if !current.NextRefreshAfter.IsZero() {
+		t.Fatalf("NextRefreshAfter = %v, want zero (no retry)", current.NextRefreshAfter)
+	}
+	_, _ = manager.refreshAuthForRequest(ctx, auth.ID, "")
+	if got := executor.refreshCalls.Load(); got != 1 {
+		t.Fatalf("executor.Refresh called %d times, want 1", got)
 	}
 }
 
@@ -775,7 +781,7 @@ func TestRefreshAuthForRequest_ClaudeAccountOnHold_DisablesAndStopsRetries(t *te
 		}
 	})
 
-	t.Run("unstructured_plaintext_with_negated_account_on_hold_does_not_disable", func(t *testing.T) {
+	t.Run("unstructured_plaintext_with_negated_account_on_hold_is_not_account_on_hold", func(t *testing.T) {
 		manager := NewManager(nil, &RoundRobinSelector{}, nil)
 		executor := &mockOAuthErrorExecutor{
 			id: "claude",
@@ -806,11 +812,11 @@ func TestRefreshAuthForRequest_ClaudeAccountOnHold_DisablesAndStopsRetries(t *te
 		if current.Disabled || current.Status == StatusDisabled {
 			t.Fatalf("unstructured plain-text error unexpectedly disabled auth: disabled=%v status=%q", current.Disabled, current.Status)
 		}
-		if current.StatusMessage != "invalid grant (retrying)" {
-			t.Fatalf("StatusMessage = %q, want %q", current.StatusMessage, "invalid grant (retrying)")
+		if !current.RequiresSignIn || current.StatusMessage != "unauthorized (refresh token invalid)" {
+			t.Fatalf("state = requires_sign_in=%v status_message=%q, want sign-in required", current.RequiresSignIn, current.StatusMessage)
 		}
-		if current.RefreshError == nil || current.RefreshError.Code != "invalid_grant" || !current.RefreshError.Retryable {
-			t.Fatalf("RefreshError = %+v, want retryable invalid_grant", current.RefreshError)
+		if current.RefreshError == nil || current.RefreshError.Code != "invalid_grant" || current.RefreshError.Retryable {
+			t.Fatalf("RefreshError = %+v, want non-retryable invalid_grant", current.RefreshError)
 		}
 		if authMetadataString(current, "disabled_reason") != "" {
 			t.Fatalf("unexpected disabled_reason=%q for plain-text error", authMetadataString(current, "disabled_reason"))

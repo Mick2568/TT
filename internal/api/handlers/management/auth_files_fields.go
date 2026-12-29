@@ -655,6 +655,7 @@ func (h *Handler) saveTokenRecord(ctx context.Context, record *coreauth.Auth) (s
 		if errSave != nil {
 			return savedPath, errSave
 		}
+		coreauth.ClearCredentialRefreshState(record)
 	}
 	if legacyClaudeCredential != nil {
 		if strings.TrimSpace(savedPath) == "" {

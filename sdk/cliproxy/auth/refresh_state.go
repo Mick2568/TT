@@ -1,0 +1,450 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/MoeForge/moego/ojson"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/antigravity"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/codex"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/refreshstate"
+)
+
+// RefreshRejectionKind classifies a refresh failure for the managed refresh
+// providers. Only credential rejections are persisted.
+type RefreshRejectionKind int
+
+const (
+	RefreshRejectionNone RefreshRejectionKind = iota
+	RefreshRejectionCredential
+	RefreshRejectionApplication
+)
+
+// ErrRefreshStateUnreadable means the rejection journal could not be read.
+// Callers must not send a refresh and must not record a rejection.
+var ErrRefreshStateUnreadable = errors.New("credential refresh state unreadable")
+
+func isLoginRejectionCode(code string) bool {
+	return refreshstate.IsAllowedCode(code)
+}
+
+var (
+	applicationRejectionCodes = map[string]bool{
+		"invalid_client":      true,
+		"unauthorized_client": true,
+	}
+	nonRejectionRefreshCodes = map[string]bool{
+		"account_on_hold":         true,
+		"tos_violation":           true,
+		"validation_required":     true,
+		"refresh_outcome_unknown": true,
+		"refresh_failed":          true,
+	}
+)
+
+func managedRefreshProvider(provider string) bool {
+	_, ok := refreshstate.FamilyForProvider(provider)
+	return ok
+}
+
+func normalizedRefreshCode(code string) string {
+	return strings.ToLower(strings.TrimSpace(code))
+}
+
+func storedRejectionCode(code string, status int) string {
+	code = normalizedRefreshCode(code)
+	if refreshstate.IsAllowedCode(code) {
+		return code
+	}
+	if status == http.StatusUnauthorized {
+		return "unauthorized"
+	}
+	return "invalid_grant"
+}
+
+// RefreshRejectionCode returns a persisted whitelist code when err is an
+// explicit provider refusal of this refresh grant.
+func RefreshRejectionCode(provider string, err error) (string, bool) {
+	kind, code := ClassifyRefreshRejection(provider, err)
+	return code, kind == RefreshRejectionCredential
+}
+
+// ClassifyRefreshRejection is the single classifier shared by the refresh
+// journal writers and the manager's terminal-refresh handling.
+func ClassifyRefreshRejection(provider string, err error) (RefreshRejectionKind, string) {
+	if err == nil || !managedRefreshProvider(provider) || codex.IsRefreshPreSendError(err) {
+		return RefreshRejectionNone, ""
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return RefreshRejectionNone, ""
+	}
+	if _, ok := unwrapPreFlightContextError(err); ok {
+		return RefreshRejectionNone, ""
+	}
+	type localRefreshError interface{ IsLocalRefreshError() bool }
+	var local localRefreshError
+	if errors.As(err, &local) && local != nil && local.IsLocalRefreshError() {
+		return RefreshRejectionNone, ""
+	}
+	var terminal antigravity.TerminalOAuthGrantError
+	if errors.As(err, &terminal) {
+		code := normalizedRefreshCode(string(terminal))
+		if applicationRejectionCodes[code] {
+			return RefreshRejectionApplication, code
+		}
+		if code == "" || nonRejectionRefreshCodes[code] {
+			return RefreshRejectionNone, ""
+		}
+		return RefreshRejectionCredential, storedRejectionCode(code, http.StatusUnauthorized)
+	}
+	status := statusCodeFromError(err)
+	if status == 0 {
+		status = refreshStatusFromMessage(err.Error())
+	}
+	if status != 0 && status != http.StatusBadRequest && status != http.StatusUnauthorized && status != http.StatusForbidden {
+		return RefreshRejectionNone, ""
+	}
+	body := extractErrorBody(err)
+	if body == "" {
+		body = err.Error()
+	}
+	code := normalizedRefreshCode(errorCodeFromError(err))
+	if !isLoginRejectionCode(code) && !applicationRejectionCodes[code] && !nonRejectionRefreshCodes[code] {
+		if bodyCode := refreshErrorCodeFromBody(body); bodyCode != "" {
+			code = bodyCode
+		} else if leading := leadingRefreshCode(err.Error()); leading != "" {
+			code = leading
+		} else {
+			code = ""
+		}
+	}
+	if isNonRejectionRefreshFailure(err, status, code, body) {
+		return RefreshRejectionNone, ""
+	}
+	if applicationRejectionCodes[code] {
+		return RefreshRejectionApplication, code
+	}
+	if isLoginRejectionCode(code) {
+		return RefreshRejectionCredential, storedRejectionCode(code, status)
+	}
+	switch status {
+	case http.StatusUnauthorized:
+		return RefreshRejectionCredential, "unauthorized"
+	case http.StatusBadRequest:
+		if isInvalidGrantRefreshError(err) {
+			return RefreshRejectionCredential, "invalid_grant"
+		}
+		if legacy := legacyRejectionCodeFromText(body); legacy != "" {
+			return RefreshRejectionCredential, legacy
+		}
+	}
+	return RefreshRejectionNone, ""
+}
+
+func refreshStatusFromMessage(message string) int {
+	lower := strings.ToLower(message)
+	const marker = "failed with status "
+	idx := strings.Index(lower, marker)
+	if idx < 0 {
+		return 0
+	}
+	rest := lower[idx+len(marker):]
+	end := 0
+	for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+		end++
+	}
+	if end == 0 || end >= len(rest) || rest[end] != ':' {
+		return 0
+	}
+	status, errAtoi := strconv.Atoi(rest[:end])
+	if errAtoi != nil || status < 100 || status > 599 {
+		return 0
+	}
+	return status
+}
+
+func refreshErrorCodeFromBody(body string) string {
+	answer := providerAnswer(body)
+	if answer == "" || !ojson.Valid(answer) {
+		return ""
+	}
+	code := ""
+	for _, path := range []string{"error_subtype", "error.error_subtype", "error", "error.code", "error.type", "error.status", "code", "type", "status"} {
+		node := ojson.Get(answer, path)
+		if !node.Exists() || node.Type != ojson.String {
+			continue
+		}
+		candidate := normalizedRefreshCode(node.String())
+		if candidate == "" {
+			continue
+		}
+		if isLoginRejectionCode(candidate) || applicationRejectionCodes[candidate] || nonRejectionRefreshCodes[candidate] {
+			code = candidate
+			break
+		}
+	}
+	if code == "invalid_grant" {
+		subtype := normalizedRefreshCode(ojson.Get(answer, "error_subtype").String())
+		if subtype == "" {
+			subtype = normalizedRefreshCode(ojson.Get(answer, "error.error_subtype").String())
+		}
+		if subtype == "invalid_rapt" {
+			return "invalid_rapt"
+		}
+	}
+	return code
+}
+
+func leadingRefreshCode(text string) string {
+	lower := strings.ToLower(strings.TrimSpace(text))
+	for _, code := range []string{"invalid_grant", "invalid_rapt", "token_revoked", "refresh_token_revoked", "refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused", "invalid_client", "unauthorized_client"} {
+		if !strings.HasPrefix(lower, code) {
+			continue
+		}
+		rest := lower[len(code):]
+		if rest == "" || strings.HasPrefix(rest, ":") || strings.HasPrefix(rest, " ") || strings.HasPrefix(rest, "\t") || strings.HasPrefix(rest, "\n") {
+			return code
+		}
+	}
+	return ""
+}
+
+func legacyRejectionCodeFromText(text string) string {
+	lower := strings.ToLower(text)
+	for _, pair := range []struct{ marker, code string }{
+		{"refresh_token_reused", "refresh_token_reused"},
+		{"refresh_token_expired", "refresh_token_expired"},
+		{"refresh_token_invalidated", "refresh_token_invalidated"},
+		{"refresh_token_revoked", "refresh_token_revoked"},
+		{"refresh token expired", "refresh_token_expired"},
+		{"token_revoked", "token_revoked"},
+		{"token revoked", "token_revoked"},
+		{"invalid_rapt", "invalid_rapt"},
+	} {
+		if strings.Contains(lower, pair.marker) {
+			return pair.code
+		}
+	}
+	return ""
+}
+
+func isNonRejectionRefreshFailure(err error, status int, code, body string) bool {
+	if nonRejectionRefreshCodes[code] {
+		return true
+	}
+	if strings.EqualFold(code, "account_on_hold") || IsClaudeAccountOnHoldOAuthBody(body) || IsClaudeAccountOnHoldOAuthBody(err.Error()) {
+		return true
+	}
+	type accountOnHoldMarker interface{ IsAccountOnHold() bool }
+	var hold accountOnHoldMarker
+	if errors.As(err, &hold) && hold != nil && hold.IsAccountOnHold() {
+		return true
+	}
+	if isTypedValidationRequiredError(err) {
+		return true
+	}
+	type tosMarker interface{ IsTerminalTOSViolation() bool }
+	var marker tosMarker
+	if errors.As(err, &marker) && marker != nil && marker.IsTerminalTOSViolation() {
+		return true
+	}
+	if isStructuredAntigravityTOSPayload(status, body) || isStructuredAntigravityTOSPayload(status, err.Error()) {
+		return true
+	}
+	return false
+}
+
+type recordedRefreshRejectionError struct {
+	provider string
+	code     string
+}
+
+// RecordedRefreshRejectionError returns an error with the same refusal
+// classification as the recorded provider rejection.
+func RecordedRefreshRejectionError(provider, code string) error {
+	return &recordedRefreshRejectionError{provider: strings.ToLower(strings.TrimSpace(provider)), code: storedRejectionCode(code, http.StatusBadRequest)}
+}
+
+func (e *recordedRefreshRejectionError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.provider == "antigravity" {
+		return e.code
+	}
+	return fmt.Sprintf(`{"error":%q}`, e.code)
+}
+
+func (e *recordedRefreshRejectionError) ErrorCode() string {
+	if e == nil {
+		return ""
+	}
+	return e.code
+}
+
+func (e *recordedRefreshRejectionError) StatusCode() int {
+	if e == nil {
+		return 0
+	}
+	if e.provider == "antigravity" || e.code == "unauthorized" {
+		return http.StatusUnauthorized
+	}
+	return http.StatusBadRequest
+}
+
+func (e *recordedRefreshRejectionError) Unwrap() error {
+	if e == nil || e.provider != "antigravity" {
+		return nil
+	}
+	return antigravity.TerminalOAuthGrantError(e.code)
+}
+
+// AuthRefreshStateDir resolves the credential folder holding .refresh-state.
+func AuthRefreshStateDir(auth *Auth) string {
+	if auth == nil {
+		return ""
+	}
+	if auth.Attributes != nil {
+		if backend := strings.TrimSpace(auth.Attributes[AttributeSourceBackend]); backend != "" && !strings.EqualFold(backend, AuthSourceFile) {
+			return ""
+		}
+		path := strings.TrimSpace(auth.Attributes[AttributePath])
+		if path == "" && auth.AuthSourceKind() == AuthSourceFile {
+			candidate := strings.TrimSpace(auth.Attributes[AttributeSource])
+			if candidate != "" && !strings.HasPrefix(strings.ToLower(candidate), AuthSourceConfig+":") {
+				path = candidate
+			}
+		}
+		if path != "" {
+			if abs, errAbs := filepath.Abs(path); errAbs == nil {
+				path = abs
+			}
+			return filepath.Dir(filepath.Clean(path))
+		}
+	}
+	if fileName := strings.TrimSpace(auth.FileName); fileName != "" && filepath.IsAbs(fileName) {
+		return filepath.Dir(filepath.Clean(fileName))
+	}
+	return ""
+}
+
+// CredentialRefreshStateStore returns the shared store for the credential.
+func CredentialRefreshStateStore(auth *Auth) *refreshstate.Store {
+	if dir := AuthRefreshStateDir(auth); dir != "" {
+		return refreshstate.ForDir(dir)
+	}
+	scope := ""
+	if auth != nil {
+		scope = strings.TrimSpace(auth.ID)
+	}
+	return refreshstate.ForMemory(scope)
+}
+
+// CheckCredentialRefreshStateFor blocks a refresh when the grant is recorded
+// rejected or its record cannot be read.
+func CheckCredentialRefreshStateFor(provider string, auth *Auth, refreshToken string) error {
+	family, ok := refreshstate.FamilyForProvider(provider)
+	if !ok || strings.TrimSpace(refreshToken) == "" {
+		return nil
+	}
+	result := CredentialRefreshStateStore(auth).Check(family, refreshToken)
+	switch result.Status {
+	case refreshstate.StatusRejected:
+		return RecordedRefreshRejectionError(provider, result.Code)
+	case refreshstate.StatusUnreadable:
+		return ErrRefreshStateUnreadable
+	default:
+		return nil
+	}
+}
+
+// CheckCredentialRefreshState checks the credential's current refresh grant.
+func CheckCredentialRefreshState(auth *Auth) error {
+	if auth == nil {
+		return nil
+	}
+	return CheckCredentialRefreshStateFor(auth.Provider, auth, authRefreshToken(auth))
+}
+
+// RecordCredentialRefreshRejectionFor persists an explicit rejection for the
+// refresh grant that was sent.
+func RecordCredentialRefreshRejectionFor(provider string, auth *Auth, refreshToken string, err error) bool {
+	family, ok := refreshstate.FamilyForProvider(provider)
+	if !ok || strings.TrimSpace(refreshToken) == "" {
+		return false
+	}
+	if _, synthetic := errors.AsType[*recordedRefreshRejectionError](err); synthetic {
+		return false
+	}
+	code, rejected := RefreshRejectionCode(provider, err)
+	if !rejected {
+		return false
+	}
+	_ = CredentialRefreshStateStore(auth).RecordRejected(family, refreshToken, code, time.Now())
+	return true
+}
+
+// ClearCredentialRefreshStateFor removes the record for one refresh grant.
+func ClearCredentialRefreshStateFor(provider string, auth *Auth, refreshToken string) {
+	family, ok := refreshstate.FamilyForProvider(provider)
+	if !ok || strings.TrimSpace(refreshToken) == "" {
+		return
+	}
+	_ = CredentialRefreshStateStore(auth).Clear(family, refreshToken)
+}
+
+// ClearCredentialRefreshState removes the record for the credential's current
+// refresh grant after a successful login or account deletion.
+func ClearCredentialRefreshState(auth *Auth) {
+	if auth == nil {
+		return
+	}
+	ClearCredentialRefreshStateFor(auth.Provider, auth, authRefreshToken(auth))
+}
+
+func hasRecordedRefreshRejection(auth *Auth) bool {
+	if auth == nil {
+		return false
+	}
+	family, ok := refreshstate.FamilyForProvider(auth.Provider)
+	if !ok {
+		return false
+	}
+	token := authRefreshToken(auth)
+	if strings.TrimSpace(token) == "" {
+		return false
+	}
+	return CredentialRefreshStateStore(auth).Check(family, token).Status == refreshstate.StatusRejected
+}
+
+// ApplyRecordedRefreshRejection applies the persisted rejection state to an
+// auth record being registered, loaded or updated.
+func ApplyRecordedRefreshRejection(auth *Auth, now time.Time) bool {
+	if auth == nil {
+		return false
+	}
+	provider := auth.Provider
+	family, ok := refreshstate.FamilyForProvider(provider)
+	if !ok {
+		return false
+	}
+	token := authRefreshToken(auth)
+	if strings.TrimSpace(token) == "" {
+		return false
+	}
+	result := CredentialRefreshStateStore(auth).Check(family, token)
+	if result.Status != refreshstate.StatusRejected {
+		return false
+	}
+	if auth.RequiresSignIn && auth.RejectedRefreshToken == token && auth.RefreshError != nil && isRefusedRefresh(auth.RefreshError) {
+		return false
+	}
+	ApplyCredentialRefreshFailure(auth, RecordedRefreshRejectionError(provider, result.Code), now, RefreshFailureOptions{})
+	return true
+}

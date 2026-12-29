@@ -87,6 +87,13 @@ func (e *refreshHTTPError) ErrorCode() string {
 	return ""
 }
 
+func (e *refreshHTTPError) ResponseBody() []byte {
+	if e == nil {
+		return nil
+	}
+	return []byte(e.message)
+}
+
 func resetClaudeRefreshState() {
 	claudeRefreshMu.Lock()
 	defer claudeRefreshMu.Unlock()

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
 	codexauth "github.com/router-for-me/CLIProxyAPI/v8/internal/auth/codex"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/refreshstate"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers/claude"
@@ -167,8 +170,8 @@ func TestRejectedLoginUsesOneStableCodeOnEveryInterface(t *testing.T) {
 	} {
 		t.Run(provider, func(t *testing.T) {
 			auth := applyRefreshFailure(expiredLogin("rejected-"+provider, provider), invalidGrant())
-			if provider != "codex" && auth.NextRefreshAfter.IsZero() {
-				t.Error("background refresh retry is no longer scheduled")
+			if !auth.NextRefreshAfter.IsZero() {
+				t.Error("background refresh retry should not be scheduled after a refused login")
 			}
 			for name, got := range askEveryInterface(t, provider, auth) {
 				if got.status != http.StatusServiceUnavailable || got.code != loginRejectedCode || got.calls != 0 {
@@ -184,6 +187,34 @@ func TestRejectedLoginUsesOneStableCodeOnEveryInterface(t *testing.T) {
 				if !strings.HasPrefix(got.message, "auth_unavailable: no auth available (providers="+provider+", model=") ||
 					!strings.HasSuffix(got.message, "; last upstream error: "+cause) {
 					t.Errorf("%s message changed: %q", name, got.message)
+				}
+			}
+		})
+	}
+}
+
+func TestRecordedRejectionAfterRestartUsesLoginCodeOnEveryInterface(t *testing.T) {
+	for _, provider := range []string{"claude", "antigravity", "google-ultra"} {
+		t.Run(provider, func(t *testing.T) {
+			dir := t.TempDir()
+			const token = "restart-rejected-token"
+			family, okFamily := refreshstate.FamilyForProvider(provider)
+			if !okFamily {
+				t.Fatalf("no refresh family for %s", provider)
+			}
+			if err := refreshstate.ForDir(dir).RecordRejected(family, token, "invalid_grant", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			authPath := filepath.Join(dir, provider+".json")
+			if err := os.WriteFile(authPath, []byte(`{"type":"`+provider+`","refresh_token":"`+token+`"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			auth := expiredLogin("restored-"+provider, provider)
+			auth.Attributes = map[string]string{"path": authPath, "source": authPath}
+			auth.Metadata["refresh_token"] = token
+			for name, got := range askEveryInterface(t, provider, auth) {
+				if got.status != http.StatusServiceUnavailable || got.code != loginRejectedCode || got.calls != 0 {
+					t.Errorf("%s = %+v, want 503 %s without an upstream call", name, got, loginRejectedCode)
 				}
 			}
 		})
@@ -235,9 +266,10 @@ func TestOtherUnavailableLoginsAreNotReportedAsRejected(t *testing.T) {
 			},
 		} {
 			t.Run(provider+"/"+name, func(t *testing.T) {
+				wantRejected := name == "rejected then transport failure"
 				for request, got := range askEveryInterface(t, provider, auths...) {
-					if got.code == loginRejectedCode {
-						t.Errorf("%s = %+v, must not be reported as a rejected login", request, got)
+					if (got.code == loginRejectedCode) != wantRejected {
+						t.Errorf("%s = %+v, rejected want %t", request, got, wantRejected)
 					}
 					if got.calls != 0 {
 						t.Errorf("%s reached the executor %d times", request, got.calls)

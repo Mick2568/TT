@@ -1266,7 +1266,7 @@ func (e *AntigravityExecutor) refreshTokenWithOptions(ctx context.Context, auth 
 	if refreshToken == "" {
 		return auth, statusErr{code: http.StatusUnauthorized, msg: "missing refresh token", credentialScoped: true}
 	}
-	if auth.RequiresSignIn && auth.RejectedRefreshToken == refreshToken && !cliproxyauth.IsForceRefreshContext(ctx) {
+	if auth.RequiresSignIn && auth.RejectedRefreshToken == refreshToken {
 		return auth, statusErr{code: http.StatusUnauthorized, msg: "antigravity: OAuth sign-in required", terminalUnauthorized: true}
 	}
 	if ctx == nil {
@@ -1379,7 +1379,7 @@ func (e *AntigravityExecutor) refreshTokenSingleFlight(ctx context.Context, auth
 	if auth != nil {
 		authMetadata = auth.Metadata
 	}
-	grant, err := sdkauth.ExchangeAntigravityGrantForMetadata(ctx, helps.WithAntigravityHTTPClientTrace(client, auth, "oauth_refresh"), refreshToken, authMetadata, antigravityNow)
+	grant, err := sdkauth.ExchangeAntigravityGrantForAuth(ctx, helps.WithAntigravityHTTPClientTrace(client, auth, "oauth_refresh"), auth, refreshToken, sdkauth.AntigravityExchangeOptions{Metadata: authMetadata, Now: antigravityNow})
 	var upstream *sdkauth.AntigravityGrantError
 	if errors.As(err, &upstream) {
 		return nil, newAntigravityOAuthStatusErr(upstream.Status, upstream.Header, upstream.Body, upstream.Error())
@@ -1397,6 +1397,7 @@ func newAntigravityOAuthStatusErr(statusCode int, headers http.Header, body []by
 		code:             statusCode,
 		credentialScoped: true,
 		invalidGrant:     strings.EqualFold(ojson.GetBytes(body, "error").String(), "invalid_grant"),
+		accountOnHold:    cliproxyauth.IsClaudeAccountOnHoldOAuthBody(string(body)),
 	}
 	if statusCode == http.StatusTooManyRequests || statusCode == http.StatusRequestTimeout || statusCode == http.StatusServiceUnavailable {
 		sErr.retryAfter = antigravity.ParseRetryAfterHeaders(headers, antigravityNow())

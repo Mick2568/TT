@@ -285,6 +285,7 @@ func (m *Manager) withExecutionAuthRefresh(ctx context.Context, opts executionAu
 			shouldRecordFailure := !m.HomeEnabled() &&
 				!preFlightCtxErr &&
 				!errors.Is(errRefresh, context.Canceled) &&
+				!errors.Is(errRefresh, ErrRefreshStateUnreadable) &&
 				!callerDeadlineExceeded &&
 				!errors.Is(errRefresh, baseauth.ErrRefreshDeferred) &&
 				!errors.Is(errRefresh, codex.ErrSIWCRefreshDeferred) &&

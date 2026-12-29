@@ -113,7 +113,7 @@ func RefreshCredential(ctx context.Context, cfg *config.Config, a *cliproxyauth.
 	case "antigravity":
 		isolated, cleanup := AntigravityOAuthClient(client)
 		defer cleanup()
-		grant, errGrant := ExchangeAntigravityGrantForMetadata(ctx, isolated, grantString(a.Metadata, "refresh_token"), a.Metadata, time.Now)
+		grant, errGrant := ExchangeAntigravityGrantForAuth(ctx, isolated, a, grantString(a.Metadata, "refresh_token"), AntigravityExchangeOptions{Metadata: a.Metadata, Now: time.Now})
 		if errGrant != nil {
 			return GrantRefreshResult{}, errGrant
 		}

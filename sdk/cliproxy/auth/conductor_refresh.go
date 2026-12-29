@@ -938,6 +938,9 @@ func applyPreservedRenewalState(existing, updated *Auth, mode updateAuthMode, no
 		rejectedOuterUnchanged := existing.RejectedRefreshToken != "" && authRefreshToken(updated) == existing.RejectedRefreshToken
 		rejectedSIWCUnchanged := existing.RejectedSIWCRefreshToken != "" && authSIWCTokenField(updated, "refresh_token") == existing.RejectedSIWCRefreshToken
 		sameRejectedRefresh := existing.RequiresSignIn && (rejectedOuterUnchanged || rejectedSIWCUnchanged)
+		if managedRefreshProvider(updated.Provider) && !hasRecordedRefreshRejection(updated) {
+			sameRejectedRefresh = false
+		}
 		if !sameRejectedRefresh {
 			updated.RequiresSignIn = false
 			updated.RefreshError = nil
@@ -2198,6 +2201,13 @@ func (m *Manager) refreshAuthForRequestAtVersion(ctx context.Context, id, failed
 		}
 	}
 
+	if errRecorded := CheckCredentialRefreshState(auth); errRecorded != nil {
+		if errors.Is(errRecorded, ErrRefreshStateUnreadable) {
+			return nil, errRecorded
+		}
+		return nil, m.recordRefreshFailure(ctx, id, auth.Clone(), failedAccessToken, credentialVersion, forceRefresh, time.Now(), errRecorded)
+	}
+
 	// Do not repeatedly submit an unchanged refresh grant already known to be terminally rejected.
 	if !forceRefresh && authHasUnchangedRejectedRefreshToken(auth) {
 		checkNow := time.Now()
@@ -2639,6 +2649,7 @@ func (m *Manager) recordRefreshFailure(ctx context.Context, id string, base *Aut
 	var decision RefreshFailureDecision
 	var disabledSnapshot *Auth
 	var schedulerSnapshot *Auth
+	var recordAuth *Auth
 	m.mu.Lock()
 	if current := m.auths[id]; current != nil {
 		if current.RegistrationEpoch != base.RegistrationEpoch || current.CredentialVersion != base.CredentialVersion || secretGrantChanged(base, current) || authDisallowsRefresh(current) {
@@ -2651,6 +2662,7 @@ func (m *Manager) recordRefreshFailure(ctx context.Context, id string, base *Aut
 		if m.deferredRefreshLog != nil {
 			delete(m.deferredRefreshLog, id)
 		}
+		recordAuth = current.Clone()
 		generation := current.Generation
 		decision = ApplyCredentialRefreshFailure(current, err, now, RefreshFailureOptions{
 			RejectedAccessToken: failedAccessToken, Force: forceRefresh, SkipAntigravityTOS: m.skipAntigravityTOSRefresh(),
@@ -2666,6 +2678,9 @@ func (m *Manager) recordRefreshFailure(ctx context.Context, id string, base *Aut
 		}
 	}
 	m.mu.Unlock()
+	if recordAuth != nil && AuthRefreshStateDir(recordAuth) != "" {
+		RecordCredentialRefreshRejectionFor(recordAuth.Provider, recordAuth, authRefreshToken(recordAuth), err)
+	}
 	if decision.warning != "" {
 		log.Warnf("credential refresh failed for %s (%s): %s; %s", base.Provider, id, decision.warningMessage, decision.warning)
 	}
@@ -2727,6 +2742,36 @@ func ApplyCredentialRefreshFailure(current *Auth, err error, now time.Time, opts
 	sanitizedRefreshErr := sanitizeRenewalError(current, err)
 	decision.warningMessage = sanitizedRefreshErr.Message
 	tosViolationUnauth := isTOSViolationResultError(sanitizedRefreshErr)
+	newTOS := tosViolationUnauth || isTOSViolationResultError(refreshErrorFromError(err))
+	if managedRefreshProvider(current.Provider) && !decision.Terminal && !newTOS && !decision.accountOnHold &&
+		current.RequiresSignIn && authHasUnchangedRejectedRefreshToken(current) {
+		if opts.RejectedAccessToken != "" {
+			recordRejectedTokenOnAuth(current, opts.RejectedAccessToken)
+		}
+		current.Generation++
+		current.UpdatedAt = now
+		if current.HasValidAccessToken(now) {
+			if exp, ok := current.AccessTokenExpirationTime(); ok && !exp.IsZero() && exp.After(now) {
+				current.NextRefreshAfter = exp
+			}
+		} else {
+			current.Unavailable = true
+			current.Status = StatusError
+			current.NextRefreshAfter = time.Time{}
+			current.NextRetryAfter = time.Time{}
+			current.RefreshFailures = 0
+			if current.LastError == nil {
+				message := "unauthorized (refresh token invalid)"
+				if current.RefreshError != nil && current.RefreshError.Message != "" {
+					message = current.RefreshError.Message
+				}
+				current.LastError = refreshAccessError(current, message, false, false)
+			}
+		}
+		decision.Unschedule = !current.HasValidAccessToken(now)
+		decision.notify = true
+		return decision
+	}
 	wasTerminalUnauthorized := hasUnauthorizedAuthFailure(current)
 	if wasTerminalUnauthorized && !opts.Force && !tosViolationUnauth && !decision.accountOnHold {
 		if opts.RejectedAccessToken != "" && recordRejectedTokenOnAuth(current, opts.RejectedAccessToken) {
@@ -2935,7 +2980,10 @@ func ApplyCredentialRefreshFailure(current *Auth, err error, now time.Time, opts
 			current.NextRefreshAfter = time.Time{}
 			current.NextRetryAfter = time.Time{}
 			current.RefreshFailures = 0
-			current.LastError = refreshAccessError(current, sanitizedRefreshErr.Message, accessTokenRejected, wasTerminalUnauthorized)
+			preserveLastError := decision.Terminal && !unauthorized && managedRefreshProvider(current.Provider) && sanitizedRefreshErr.Code == "invalid_grant"
+			if !preserveLastError {
+				current.LastError = refreshAccessError(current, sanitizedRefreshErr.Message, accessTokenRejected, wasTerminalUnauthorized)
+			}
 			if current.LastError.Code == "refresh_outcome_unknown" {
 				current.StatusMessage = current.LastError.Message
 				if current.Status != StatusDisabled {

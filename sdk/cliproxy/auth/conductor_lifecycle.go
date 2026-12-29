@@ -241,6 +241,7 @@ func (m *Manager) registerLocked(ctx context.Context, auth *Auth, releaseMutatio
 		auth.localModelManager = m
 	}
 	now := time.Now()
+	ApplyRecordedRefreshRejection(auth, now)
 	if auth.Generation == 0 {
 		auth.Generation = 1
 	}
@@ -893,6 +894,7 @@ func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, aut
 			}
 		}
 	}
+	ApplyRecordedRefreshRejection(auth, now)
 	preserveAuthRecoveryWatermarks(auth, existing)
 	auth.UpdatedAt = now
 	cooldownStateChanged = m.migrateAuthAliasModelStatesLocked(auth, nil, now, false) || cooldownStateChanged
@@ -1354,6 +1356,7 @@ func (m *Manager) Load(ctx context.Context) error {
 		if errWeight := ValidateAuthWeight(auth); errWeight != nil {
 			continue
 		}
+		ApplyRecordedRefreshRejection(auth, now)
 		auth.EnsureIndex()
 		auth.localModelManager = nil
 		if m.usesPublishedModelRoutes(auth) {

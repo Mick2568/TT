@@ -389,6 +389,9 @@ func RefreshGoogleUltra(ctx context.Context, cfg *config.Config, auth *coreauth.
 		return nil, errors.New("google-ultra: missing credential")
 	}
 	refreshToken := GoogleUltraRefreshToken(auth)
+	if errState := checkCredentialRefreshAllowed("google-ultra", auth, refreshToken); errState != nil {
+		return nil, errState
+	}
 	dpopCfg := googleultra.ExtractDPoPConfig(auth.Metadata)
 	if dpopCfg == nil {
 		if ts, ok := auth.Storage.(*googleultra.GoogleUltraTokenStorage); ok && ts != nil && ts.DPoP != nil {
@@ -402,6 +405,7 @@ func RefreshGoogleUltra(ctx context.Context, cfg *config.Config, auth *coreauth.
 	}
 	tokenResp, errRefresh := authSvc.RefreshTokens(ctx, refreshToken, dpopCfg)
 	if errRefresh != nil {
+		recordCredentialRefreshRejection("google-ultra", auth, refreshToken, errRefresh)
 		return nil, errRefresh
 	}
 

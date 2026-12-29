@@ -120,7 +120,8 @@ type CredentialRefreshCheck struct {
 func (p RefreshPolicy) CredentialCheck(a *Auth, now time.Time, interval time.Duration, background bool, caps RefreshCapabilities) CredentialRefreshCheck {
 	if a == nil || (background && !p.Background(a.Provider) && !caps.RetryBlocked) ||
 		hasUnauthorizedAuthFailure(a) || hasDisabledInvalidGrantFailure(a) || hasClaudeAccountOnHoldDisabled(a) ||
-		authDisallowsRefresh(a) || a.AuthKind() == AuthKindAPIKey {
+		authDisallowsRefresh(a) || a.AuthKind() == AuthKindAPIKey ||
+		(managedRefreshProvider(a.Provider) && a.RequiresSignIn && isRefusedRefresh(a.RefreshError) && !a.HasValidAccessToken(now)) {
 		return CredentialRefreshCheck{}
 	}
 	if !caps.RuntimeEvaluator && caps.QuotaRevalidation {

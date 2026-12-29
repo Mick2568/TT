@@ -4969,12 +4969,20 @@ func (a *Auth) settleReissuedToken(result Result) {
 // mentions invalid_grant is not a refusal. A rejected OAuth client is not either:
 // it concerns the app, and would condemn every login at once.
 func isRefusedRefresh(err *Error) bool {
+	if err == nil {
+		return false
+	}
 	status := statusCodeFromResult(err)
+	code := normalizedRefreshCode(err.Code)
+	if status == http.StatusForbidden {
+		return isLoginRejectionCode(code)
+	}
 	if status != http.StatusBadRequest && status != http.StatusUnauthorized {
 		return false
 	}
-	switch err.Code {
-	case "refresh_outcome_unknown", "refresh_failed", "invalid_client", "unauthorized_client":
+	switch code {
+	case "refresh_outcome_unknown", "refresh_failed", "invalid_client", "unauthorized_client",
+		"account_on_hold", "tos_violation", "validation_required":
 		return false
 	default:
 		return !strings.Contains(err.Message, "invalid_client") && !strings.Contains(err.Message, "unauthorized_client")
@@ -5017,9 +5025,12 @@ func isKnownSafeOAuthErrorCode(code string) bool {
 		"refresh_token_reused",
 		"refresh_token_expired",
 		"refresh_token_invalidated",
+		"refresh_token_revoked",
 		"token_revoked",
 		"invalid_grant",
+		"invalid_rapt",
 		"invalid_client",
+		"unauthorized_client",
 		"invalid_request",
 		"invalid_request_error",
 		"unauthorized",
@@ -5197,6 +5208,12 @@ func isTerminalRefreshError(auth *Auth, err error) bool {
 		return isTerminalRefreshError(auth, partErr.OuterRefreshError()) ||
 			isTerminalRefreshError(auth, partErr.SIWCRefreshError())
 	}
+	if auth != nil {
+		kind, _ := ClassifyRefreshRejection(auth.Provider, err)
+		if kind == RefreshRejectionCredential || kind == RefreshRejectionApplication {
+			return true
+		}
+	}
 	if auth != nil && strings.EqualFold(strings.TrimSpace(auth.Provider), "antigravity") {
 		_, terminal := errors.AsType[antigravity.TerminalOAuthGrantError](err)
 		return terminal || statusCodeFromError(err) == http.StatusUnauthorized
@@ -5224,8 +5241,11 @@ func terminalRefreshErrorCode(message string, statusCode int) string {
 		"refresh_token_reused",
 		"refresh_token_expired",
 		"refresh_token_invalidated",
+		"refresh_token_revoked",
 		"token_revoked",
+		"invalid_rapt",
 		"invalid_client",
+		"unauthorized_client",
 	} {
 		if strings.Contains(lower, code) {
 			return code
@@ -5587,6 +5607,22 @@ var providerAnswerPrefix = regexp.MustCompile(`(?i)^(?:[a-z :0-9]*(?:refresh|tok
 // providerAnswer returns the JSON answer, alone or behind a known prefix.
 func providerAnswer(message string) string {
 	message = strings.TrimSpace(message)
+	for {
+		lower := strings.ToLower(message)
+		const attemptsPrefix = "token refresh failed after "
+		if !strings.HasPrefix(lower, attemptsPrefix) {
+			break
+		}
+		idx := strings.Index(message, ": ")
+		if idx < 0 {
+			break
+		}
+		header := lower[:idx]
+		if !strings.HasSuffix(header, " attempt") && !strings.HasSuffix(header, " attempts") {
+			break
+		}
+		message = strings.TrimSpace(message[idx+2:])
+	}
 	start := strings.IndexByte(message, '{')
 	if start < 0 || start > 0 && !providerAnswerPrefix.MatchString(message[:start]) {
 		return ""

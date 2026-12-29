@@ -159,6 +159,9 @@ func saveAntigravityLoginRecord(
 		}
 	}
 	path, errSave := store.Save(coreauth.WithAuthCreationIntent(saveCtx), record)
+	if errSave == nil {
+		clearCredentialRefreshStateAfterLogin(record)
+	}
 	return record, path, errSave
 }
 
