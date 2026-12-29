@@ -352,7 +352,7 @@ func TestNonRejectionResponsesDoNotRecordAndRecover(t *testing.T) {
 		{"empty_401", rejMode{status: http.StatusUnauthorized, body: ``}},
 		{"plain_text_401", rejMode{status: http.StatusUnauthorized, body: `proxy authentication required`}},
 		{"invalid_request_400_mentions_invalid_grant", rejMode{status: http.StatusBadRequest, body: `{"error":"invalid_request","error_description":"missing parameter for invalid_grant test"}`}},
-		{"invalid_request_401_mentions_invalid_grant", rejMode{status: http.StatusUnauthorized, body: `{"error":"invalid_request","error_description":"mention invalid_grant"}`}},
+		{"html_400_mentions_invalid_grant", rejMode{status: http.StatusBadRequest, body: `<html>invalid_grant</html>`}},
 		{"html_403_block", rejMode{status: http.StatusForbidden, body: `<html><body>Access blocked invalid_grant</body></html>`}},
 		{"unreadable_400", rejMode{status: http.StatusBadRequest, body: `not a structured oauth answer`}},
 		{"account_on_hold", rejMode{status: http.StatusBadRequest, body: `{"error":"invalid_grant","error_description":"account_on_hold","error_uri":"https://claude.ai/restricted?ref=1"}`}},
