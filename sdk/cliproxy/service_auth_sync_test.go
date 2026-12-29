@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1044,22 +1045,23 @@ func TestHandleAuthUpdates_SameRevisionWaitDoesNotWaitForOtherAuthInBatch(t *tes
 
 	service := &Service{cfg: &config.Config{}, coreManager: manager}
 
-	bStarted := make(chan struct{})
-	bBlock := make(chan struct{})
+	// Auths of one batch register side by side, so either of them can be second.
+	secondStarted := make(chan struct{})
+	unblock := make(chan struct{})
+	release := sync.OnceFunc(func() { close(unblock) })
+	finishedBatch := make(chan struct{})
 	var started atomic.Int32
 	modelRegistrationTaskHook = func() {
 		if started.Add(1) == 2 {
-			close(bStarted)
-			<-bBlock
+			close(secondStarted)
+			<-unblock
 		}
 	}
 	t.Cleanup(func() {
+		// A batch still running here would leave its models to the next tests.
+		release()
+		<-finishedBatch
 		modelRegistrationTaskHook = nil
-		select {
-		case <-bBlock:
-		default:
-			close(bBlock)
-		}
 	})
 
 	updateA := watcher.AuthUpdate{Action: watcher.AuthUpdateActionModify, ID: authAID, Auth: authA}
@@ -1067,30 +1069,45 @@ func TestHandleAuthUpdates_SameRevisionWaitDoesNotWaitForOtherAuthInBatch(t *tes
 	updateB := watcher.AuthUpdate{Action: watcher.AuthUpdateActionModify, ID: authBID, Auth: authB}
 	updateB.SetRevision(1)
 
-	finishedBatch := make(chan struct{})
 	go func() {
 		defer close(finishedBatch)
 		service.handleAuthUpdates(context.Background(), []watcher.AuthUpdate{updateA, updateB})
 	}()
 
 	select {
-	case <-bStarted:
+	case <-secondStarted:
 	case <-time.After(2 * time.Second):
 		t.Fatal("second auth registration in batch did not start")
 	}
 
-	doneA := make(chan struct{})
-	go func() {
-		service.handleAuthUpdate(context.Background(), updateA)
-		close(doneA)
-	}()
+	resent := make(chan string, 2)
+	for _, update := range []watcher.AuthUpdate{updateA, updateB} {
+		go func() {
+			service.handleAuthUpdate(context.Background(), update)
+			resent <- update.ID
+		}()
+	}
+	var finishedID string
 	select {
-	case <-doneA:
+	case finishedID = <-resent:
 	case <-time.After(2 * time.Second):
-		t.Fatal("auth A hook wait blocked on unrelated auth B registration")
+		t.Fatal("the registered auth waited for the unrelated blocked one")
+	}
+	if len(reg.GetModelsForClient(finishedID)) == 0 {
+		t.Fatalf("%s returned before its own registration finished", finishedID)
+	}
+	select {
+	case id := <-resent:
+		t.Fatalf("%s and %s both returned while one of them was still registering", finishedID, id)
+	case <-time.After(50 * time.Millisecond):
 	}
 
-	close(bBlock)
+	release()
+	select {
+	case <-resent:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("the auth registered after %s did not return once unblocked", finishedID)
+	}
 	select {
 	case <-finishedBatch:
 	case <-time.After(2 * time.Second):
