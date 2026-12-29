@@ -1,6 +1,8 @@
 package auth
 
 import (
+	"context"
+	"net/http"
 	"strings"
 	"time"
 
@@ -62,6 +64,22 @@ func (p RefreshPolicy) AntigravityRequestTokenReady(a *Auth, now time.Time) bool
 func (p RefreshPolicy) accessTokenServes(a *Auth, now time.Time) bool {
 	return a.HasValidAccessToken(now) &&
 		(!isAntigravityProvider(a.Provider) || a.AuthKind() == AuthKindAPIKey || p.AntigravityRequestTokenReady(a, now))
+}
+
+// servingDeadline returns when the access token used by this request stops
+// serving. A refused Antigravity login stops when requests start insisting on a
+// refresh, and at once when its expiry is unknown.
+func (a *Auth) servingDeadline(ctx context.Context, headers ...http.Header) (time.Time, bool) {
+	exp, ok := a.AccessTokenExpirationTimeForRequest(ctx, headers...)
+	if a == nil || !a.RequiresSignIn || !isAntigravityProvider(a.Provider) || a.AuthKind() == AuthKindAPIKey ||
+		!isRefusedRefreshFor(a.Provider, a.RefreshError) {
+		return exp, ok
+	}
+	stored, _ := a.ExpirationTime()
+	if limit := stored.Add(-RefreshPolicy{}.AntigravityRequestWindow()); !ok || limit.Before(exp) {
+		return limit, true
+	}
+	return exp, ok
 }
 
 // NextTokenRefresh returns the next check based on the observed token lifetime.

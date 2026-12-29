@@ -352,7 +352,7 @@ func (c *CredentialBlockingSummary) RecordCandidate(ctx context.Context, candida
 		c.Unauthorized++
 		return
 	}
-	if exp, ok := candidate.AccessTokenExpirationTimeForRequest(ctx, clientHeaders...); ok && !exp.IsZero() && !exp.After(now) {
+	if exp, ok := candidate.servingDeadline(ctx, clientHeaders...); ok && !exp.IsZero() && !exp.After(now) {
 		c.Other++
 		return
 	}

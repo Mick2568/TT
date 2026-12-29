@@ -1232,10 +1232,7 @@ func isAuthBlockedForModelWithOptions(ctx context.Context, auth *Auth, model str
 		return true, blockReasonOther, time.Time{}
 	}
 	if !ignoreTokenExpiry {
-		if exp, ok := auth.AccessTokenExpirationTimeForRequest(ctx, clientHeaders...); ok && !exp.IsZero() && !exp.After(now) {
-			return true, blockReasonOther, time.Time{}
-		}
-		if auth.RequiresSignIn && isAntigravityProvider(auth.Provider) && isLoginRejected(auth, now) {
+		if exp, ok := auth.servingDeadline(ctx, clientHeaders...); ok && !exp.IsZero() && !exp.After(now) {
 			return true, blockReasonOther, time.Time{}
 		}
 	}
@@ -1601,7 +1598,7 @@ func SessionBindingForRequest(ctx context.Context, auth *Auth, model string, now
 	if codexRefreshMissingAccessForRequest(ctx, auth, clientHeaders...) || hasUnauthorizedAuthFailure(auth) {
 		return SessionAllowRebind
 	}
-	if expiry, ok := auth.AccessTokenExpirationTimeForRequest(ctx, clientHeaders...); ok && !expiry.After(now) && !expiry.IsZero() {
+	if expiry, ok := auth.servingDeadline(ctx, clientHeaders...); ok && !expiry.After(now) && !expiry.IsZero() {
 		return SessionAllowRebind
 	}
 	blocked, _, _ := isAuthBlockedForModelForRequest(ctx, auth, model, now, clientHeaders...)
