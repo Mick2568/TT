@@ -322,8 +322,11 @@ func (h *BaseAPIHandler) providersForExecution(modelName, originalRequestedModel
 		return []string{routeDecision.Provider}, normalizedModel, nil
 	}
 	providers, model, errMsg := h.getRequestDetailsWithOptions(modelName, allowImageModel, execOptions.AllowSpeechModel)
-	if len(requestContexts) > 0 && h != nil && h.AuthManager != nil && errMsg != nil && errMsg.StatusCode == http.StatusBadRequest && len(RegisteredModelProviders(modelName, thinking.ParseSuffix(modelName).ModelName)) == 0 {
-		h.AuthManager.EnsureLazyAntigravityCatalog(requestContexts[0], modelName)
+	if len(requestContexts) > 0 && h != nil && h.AuthManager != nil && errMsg != nil && errMsg.StatusCode == http.StatusBadRequest {
+		if len(RegisteredModelProviders(modelName, thinking.ParseSuffix(modelName).ModelName)) == 0 {
+			h.AuthManager.EnsureLazyAntigravityCatalog(requestContexts[0], modelName)
+		}
+		// The catalog may have been published since the first lookup, by this call or another one.
 		return h.getRequestDetailsWithOptions(modelName, allowImageModel, execOptions.AllowSpeechModel)
 	}
 	return providers, model, errMsg
@@ -374,7 +377,12 @@ func (h *BaseAPIHandler) getRequestDetailsWithOptions(modelName string, allowIma
 				enriched := enrichAuthSelectionError(authErr, []string{"antigravity"}, resolvedModelName)
 				return nil, "", executionErrorMessage(enriched)
 			}
+			// No login error also means a catalog may have been published after
+			// the lookup above, so its empty answer can no longer be trusted.
+			providers = RegisteredModelProviders(resolvedModelName, baseModel)
 		}
+	}
+	if len(providers) == 0 {
 		// The client asked for a model this proxy cannot route. Report it as a request
 		// error so streaming clients receive an actionable message instead of a
 		// gateway failure they would keep retrying. 400 is used rather than 404 to keep

@@ -119,6 +119,7 @@ type antigravityPublishedSnapshotRef struct {
 	// GlobalModelRegistry catalog provenance (updated immediately when ReplaceClientModels succeeds with non-empty models).
 	registered                 bool
 	registeredCacheKey         string
+	registeredAccount          string
 	registeredRouteFingerprint string
 	registeredRegistration     uint64
 	registeredGeneration       uint64
@@ -199,6 +200,7 @@ func (r *antigravityPublishedSnapshotRef) clearKV() {
 func (r *antigravityPublishedSnapshotRef) clearRegistered() {
 	r.registered = false
 	r.registeredCacheKey = ""
+	r.registeredAccount = ""
 	r.registeredRouteFingerprint = ""
 	r.registeredRegistration = 0
 	r.registeredGeneration = 0
