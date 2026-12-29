@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"os"
 	"testing"
 	"time"
 
@@ -108,5 +109,162 @@ func TestReloginKeepsReplacedRecords(t *testing.T) {
 	}
 	if got := store.Check(refreshstate.FamilyClaude, "relogin-old").Status; got != refreshstate.StatusRotated {
 		t.Errorf("record of the replaced login = %v, want kept until the account is deleted", got)
+	}
+}
+
+// Run with -race: replacing an unsaved credential must not touch the shared
+// account table outside the manager lock.
+func TestSettleCredentialSaveWhileAccountsChange(t *testing.T) {
+	m, _, _, auth, _, dir, _ := setupCSFPendingRetry(t, "claude")
+	other := csfAuthFile(t, dir, "kimi", "other.json", "other-refresh", false)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 200 {
+			if _, errReg := m.Register(WithSkipPersist(context.Background()), other.Clone()); errReg != nil {
+				t.Error(errReg)
+			}
+		}
+	}()
+	for running := true; running; {
+		select {
+		case <-done:
+			running = false
+		default:
+			m.settleCredentialSave(auth.ID)
+		}
+	}
+	if cur, _ := m.GetByID(auth.ID); cur.CredentialSaveFailed || m.hasPersistRetry(auth.ID) {
+		t.Fatalf("unsaved credential not settled: %+v", cur)
+	}
+}
+
+// Whatever saves the refreshed credential first ends the stop, not only the
+// background retry.
+func TestAnySuccessfulSaveEndsCredentialSaveFailure(t *testing.T) {
+	saves := map[string]func(*testing.T, *Manager, *Auth){
+		"reset_quota": func(t *testing.T, m *Manager, cur *Auth) {
+			if _, _, errReset := m.ResetQuota(context.Background(), cur.ID); errReset != nil {
+				t.Fatal(errReset)
+			}
+		},
+		"metadata_entry": func(_ *testing.T, m *Manager, cur *Auth) {
+			m.PersistMetadataEntry(context.Background(), cur.ID, cur.RegistrationEpoch, "antigravity_capability_hints", "x", nil)
+		},
+		"request_result": func(_ *testing.T, m *Manager, cur *Auth) {
+			m.MarkResult(context.Background(), Result{AuthID: cur.ID, Provider: cur.Provider, Model: "csf-any-save", Success: true,
+				CredentialVersion: cur.CredentialVersion, RegistrationEpoch: cur.RegistrationEpoch})
+		},
+	}
+	for name, save := range saves {
+		t.Run(name, func(t *testing.T) {
+			m, store, _, auth, cur, _, path := setupCSFPendingRetry(t, "claude")
+			csfRegisterModel(t, "claude", auth.ID, "csf-any-save")
+			m.RefreshSchedulerEntry(auth.ID)
+			// A refused refresh leaves the code in the recorded errors.
+			if _, errForce := m.ForceRefreshAuth(context.Background(), auth.ID); !IsCredentialSaveFailedError(errForce) {
+				t.Fatalf("refresh while unsaved = %v", errForce)
+			}
+			store.broken = false
+			save(t, m, cur)
+			after, _ := m.GetByID(auth.ID)
+			if after.CredentialSaveFailed || m.hasPersistRetry(auth.ID) || credentialSaveFailedForAuth(after, time.Now()) {
+				t.Fatalf("still stopped after a successful save: flag=%v pending=%v last=%v refresh=%v",
+					after.CredentialSaveFailed, m.hasPersistRetry(auth.ID), after.LastError, after.RefreshError)
+			}
+			if got := csfReadFileMeta(t, path)["refresh_token"]; got != cur.Metadata["refresh_token"] {
+				t.Fatalf("file holds %v", got)
+			}
+			if _, errExec := m.Execute(context.Background(), []string{"claude"}, cliproxyexecutor.Request{Model: "csf-any-save"}, cliproxyexecutor.Options{}); errExec != nil {
+				t.Fatalf("request after recovery: %v", errExec)
+			}
+		})
+	}
+}
+
+// A login file replaced by delete and rewrite may be missing when the retry runs.
+func TestDroppedRetryEndsCredentialSaveFailure(t *testing.T) {
+	m, _, _, auth, _, _, path := setupCSFPendingRetry(t, "claude")
+	if errRemove := os.Remove(path); errRemove != nil {
+		t.Fatal(errRemove)
+	}
+	m.retryPersist(context.Background(), auth.ID)
+	applyFileEventForRetry(t, m, writeIncomingFile(t, path, csfMetadata("claude", "relogin-refresh", false)), "watcher")
+	if cur, _ := m.GetByID(auth.ID); cur.CredentialSaveFailed || cur.Metadata["refresh_token"] != "relogin-refresh" {
+		t.Fatalf("new login still refused: flag=%v", cur.CredentialSaveFailed)
+	}
+}
+
+// A save skipped because a newer version went first stored nothing.
+func TestSkippedStaleSaveKeepsRetry(t *testing.T) {
+	m, store, _, auth, cur, _, _ := setupCSFPendingRetry(t, "claude")
+	store.broken = false
+	stale := cur.Clone()
+	stale.Generation = 0
+	m.mu.Lock()
+	errPersist := m.persistLocked(context.Background(), stale)
+	m.mu.Unlock()
+	after, _ := m.GetByID(auth.ID)
+	if errPersist != nil || !m.hasPersistRetry(auth.ID) || !after.CredentialSaveFailed {
+		t.Fatalf("err=%v pending=%v flag=%v", errPersist, m.hasPersistRetry(auth.ID), after.CredentialSaveFailed)
+	}
+}
+
+// mirrorStore writes the local copy, then fails the upload, as remote stores do.
+type mirrorStore struct {
+	*csfStore
+	uploadBroken bool
+	remote       any
+}
+
+func (s *mirrorStore) Save(ctx context.Context, auth *Auth) (string, error) {
+	path, errSave := s.csfStore.Save(ctx, auth)
+	if errSave != nil {
+		return path, errSave
+	}
+	if s.uploadBroken {
+		return "", errors.New("upload failed")
+	}
+	s.remote = auth.Metadata["refresh_token"]
+	return path, nil
+}
+
+func (s *mirrorStore) SaveWithExtra(ctx context.Context, auth *Auth, _ string) (string, error) {
+	return s.Save(ctx, auth)
+}
+
+// The local copy written by our own failed save is not somebody else's login.
+func TestFailedUploadKeepsRetryingOwnLocalCopy(t *testing.T) {
+	for _, event := range []string{"none", "watcher", "load"} {
+		t.Run(event, func(t *testing.T) {
+			setPersistRetryDelays(t, time.Hour, time.Hour)
+			dir := t.TempDir()
+			store := &mirrorStore{csfStore: newCSFStore(dir), uploadBroken: true}
+			auth := csfAuthFile(t, dir, "claude", "claude.json", "mirror-old", false)
+			m := NewManager(store, &RoundRobinSelector{}, nil)
+			m.RegisterExecutor(&csfExecutor{id: "claude"})
+			if _, errReg := m.Register(WithSkipPersist(context.Background()), auth.Clone()); errReg != nil {
+				t.Fatal(errReg)
+			}
+			if _, errForce := m.ForceRefreshAuth(context.Background(), auth.ID); errForce != nil {
+				t.Fatal(errForce)
+			}
+			cur, _ := m.GetByID(auth.ID)
+			path := auth.Attributes[AttributePath]
+			if event != "none" {
+				incoming := writeIncomingFile(t, path, csfReadFileMeta(t, path))
+				store.SetItem(incoming)
+				applyFileEventForRetry(t, m, incoming, event)
+			}
+			m.retryPersist(context.Background(), auth.ID)
+			if after, _ := m.GetByID(auth.ID); !after.CredentialSaveFailed || !m.hasPersistRetry(auth.ID) {
+				t.Fatalf("gave up while the upload fails: flag=%v pending=%v", after.CredentialSaveFailed, m.hasPersistRetry(auth.ID))
+			}
+			store.uploadBroken = false
+			m.retryPersist(context.Background(), auth.ID)
+			if after, _ := m.GetByID(auth.ID); after.CredentialSaveFailed || store.remote != cur.Metadata["refresh_token"] {
+				t.Fatalf("flag=%v remote=%v", after.CredentialSaveFailed, store.remote)
+			}
+		})
 	}
 }

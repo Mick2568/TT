@@ -1453,30 +1453,30 @@ type authPersistLock struct {
 	lastGeneration uint64
 }
 
-func (m *Manager) persist(ctx context.Context, auth *Auth) error {
+func (m *Manager) persist(ctx context.Context, auth *Auth) (stored bool, err error) {
 	m.mu.RLock()
 	store := m.store
 	m.mu.RUnlock()
 	if store == nil || auth == nil {
-		return nil
+		return false, nil
 	}
 	if errWeight := ValidateAuthWeight(auth); errWeight != nil {
-		return fmt.Errorf("persist auth: %w", errWeight)
+		return false, fmt.Errorf("persist auth: %w", errWeight)
 	}
 	if IsConfigAPIKeyAuth(auth) {
-		return nil
+		return false, nil
 	}
 	if auth.Attributes != nil {
 		if v := strings.ToLower(strings.TrimSpace(auth.Attributes["runtime_only"])); v == "true" {
-			return nil
+			return false, nil
 		}
 	}
 	if IsPluginVirtualAuth(auth) {
-		return nil
+		return false, nil
 	}
 	// Skip persistence when metadata is absent (e.g., runtime-only auths).
 	if auth.Metadata == nil {
-		return nil
+		return false, nil
 	}
 
 	lockVal, _ := m.persistLocks.LoadOrStore(auth.ID, &authPersistLock{})
@@ -1485,30 +1485,30 @@ func (m *Manager) persist(ctx context.Context, auth *Auth) error {
 		pLock.mu.Lock()
 		defer pLock.mu.Unlock()
 		if auth.RegistrationEpoch < pLock.lastEpoch || (auth.RegistrationEpoch == pLock.lastEpoch && auth.Generation < pLock.lastGeneration) {
-			return nil
+			return false, nil
 		}
 		pLock.lastEpoch = auth.RegistrationEpoch
 		pLock.lastGeneration = auth.Generation
 		if shouldSkipPersist(ctx) {
-			return nil
+			return false, nil
 		}
 		releaseFg, errWait := m.beginForegroundStoreSave(ctx)
 		if errWait != nil {
-			return errWait
+			return false, errWait
 		}
 		defer releaseFg()
-		_, err := store.Save(ctx, auth)
-		return err
+		_, err = store.Save(ctx, auth)
+		return err == nil, err
 	}
 
 	if shouldSkipPersist(ctx) {
-		return nil
+		return false, nil
 	}
 	releaseFg, errWait := m.beginForegroundStoreSave(ctx)
 	if errWait != nil {
-		return errWait
+		return false, errWait
 	}
 	defer releaseFg()
-	_, err := store.Save(ctx, auth)
-	return err
+	_, err = store.Save(ctx, auth)
+	return err == nil, err
 }

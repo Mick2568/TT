@@ -41,8 +41,10 @@ func TestServiceRun_WatcherReloadConcurrentWithStartupModelRegistration_Issue658
 		t.Fatalf("write dummy config: %v", errWrite)
 	}
 
+	offlineProxy := offlineProxyURL(t)
 	initialCfg := &config.Config{
 		SDKConfig: config.SDKConfig{
+			ProxyURL:         offlineProxy,
 			ForceModelPrefix: false,
 		},
 		Host:    "127.0.0.1",
@@ -64,6 +66,7 @@ func TestServiceRun_WatcherReloadConcurrentWithStartupModelRegistration_Issue658
 
 	updatedCfg := &config.Config{
 		SDKConfig: config.SDKConfig{
+			ProxyURL:         offlineProxy,
 			ForceModelPrefix: true,
 		},
 		Host:    "127.0.0.1",

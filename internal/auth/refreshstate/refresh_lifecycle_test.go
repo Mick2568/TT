@@ -58,8 +58,8 @@ func TestRefreshingRotatedStatesAndMonotonicTransitions(t *testing.T) {
 		}
 	}
 
-	if err := store.RecordRefreshing(FamilyClaude, oldToken, time.Unix(1700000120, 0)); err != nil {
-		t.Fatalf("RecordRefreshing over rotated: %v", err)
+	if err := store.RecordRefreshing(FamilyClaude, oldToken, time.Unix(1700000120, 0)); !errors.Is(err, ErrRefreshActive) {
+		t.Fatalf("RecordRefreshing over rotated: %v, want ErrRefreshActive", err)
 	}
 	if err := store.ClearRefreshing(FamilyClaude, oldToken); err != nil {
 		t.Fatalf("ClearRefreshing over rotated: %v", err)
