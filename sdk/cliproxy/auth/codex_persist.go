@@ -62,6 +62,20 @@ func decodeCodexAuthFile(data []byte) (map[string]any, error) {
 	return metadata, nil
 }
 
+// mergeCodexRefresh applies the pending refresh of auth to the login read from disk.
+func mergeCodexRefresh(auth *Auth, diskMap map[string]any) map[string]any {
+	merged := auth.CodexRefreshPatch.Apply(diskMap)
+	if auth.CredentialSaveFailed && auth.CodexRefreshPatch.CanApplyTo(diskMap) {
+		// The account may have been disabled or edited while the save was pending.
+		// A different login in the file is kept as it is.
+		disabledOnDisk, _ := diskMap["disabled"].(bool)
+		auth.Metadata["disabled"] = auth.Disabled || disabledOnDisk
+		merged = codex.MergeCodexCredentialsFromDisk(merged, auth.Metadata)
+	}
+	NormalizeCredentialMetadata(merged)
+	return merged
+}
+
 // StageCodexAuthFile writes a local mirror without acknowledging a pending
 // rotation. Remote stores must call CommitCodexRefresh after committing it.
 func StageCodexAuthFile(ctx context.Context, path string, auth *Auth) (bool, error) {
@@ -92,15 +106,7 @@ func StageCodexAuthFile(ctx context.Context, path string, auth *Auth) (bool, err
 			if errDecode != nil {
 				return errDecode
 			}
-			merged := auth.CodexRefreshPatch.Apply(diskMap)
-			if auth.CredentialSaveFailed && auth.CodexRefreshPatch.CanApplyTo(diskMap) {
-				// The account may have been disabled or edited while the save was pending.
-				// A different login in the file is kept as it is.
-				disabledOnDisk, _ := diskMap["disabled"].(bool)
-				auth.Metadata["disabled"] = auth.Disabled || disabledOnDisk
-				merged = codex.MergeCodexCredentialsFromDisk(merged, auth.Metadata)
-			}
-			NormalizeCredentialMetadata(merged)
+			merged := mergeCodexRefresh(auth, diskMap)
 			if errWrite := codex.WriteJSONFileAtomic(path, merged); errWrite != nil {
 				return errWrite
 			}
