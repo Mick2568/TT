@@ -93,9 +93,11 @@ func StageCodexAuthFile(ctx context.Context, path string, auth *Auth) (bool, err
 				return errDecode
 			}
 			merged := auth.CodexRefreshPatch.Apply(diskMap)
-			if auth.CredentialSaveFailed {
+			if auth.CredentialSaveFailed && auth.CodexRefreshPatch.CanApplyTo(diskMap) {
 				// The account may have been disabled or edited while the save was pending.
-				auth.Metadata["disabled"] = auth.Disabled
+				// A different login in the file is kept as it is.
+				disabledOnDisk, _ := diskMap["disabled"].(bool)
+				auth.Metadata["disabled"] = auth.Disabled || disabledOnDisk
 				merged = codex.MergeCodexCredentialsFromDisk(merged, auth.Metadata)
 			}
 			NormalizeCredentialMetadata(merged)
