@@ -362,7 +362,7 @@ func (s *Service) registerKnownAntigravityCatalog(ctx context.Context, cfg *conf
 		// path as refreshes. An expired catalog remains usable while HTTP
 		// is pending, including its quota and suspension projections.
 		s.applyAntigravityModelHints(ctx, a, provider, hints, expectedKey, a.RegistrationEpoch, expectedRegEpoch)
-	} else if previous := s.previousAntigravityHints(a); previous.ModelIDs != nil && !hints.strictAICodeDenial {
+	} else if previous := s.previousAntigravityHints(a, cfg); previous.ModelIDs != nil && !hints.strictAICodeDenial {
 		// The same account signed in again or changed its route. Keep serving
 		// its last catalog under the current settings until the refresh
 		// replaces it, or withdraws it when no catalog can be fetched.

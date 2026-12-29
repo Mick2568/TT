@@ -967,10 +967,12 @@ func (s *Service) cachedAntigravityHints(auth *coreauth.Auth) antigravityModelCa
 
 // previousAntigravityHints returns the catalog this registration currently serves
 // under another capability key. Catalogs are isolated by account, so it returns
-// nothing unless both logins are known to belong to the same one.
-func (s *Service) previousAntigravityHints(auth *coreauth.Auth) antigravityModelCapabilityHints {
+// nothing unless both logins are known to belong to the same one. Lazy discovery
+// returns nothing either: no background refresh would replace the old catalog,
+// and requests already wait for the new one.
+func (s *Service) previousAntigravityHints(auth *coreauth.Auth, cfg *config.Config) antigravityModelCapabilityHints {
 	account := antigravityAccountEmail(auth)
-	if account == "" {
+	if account == "" || (cfg != nil && cfg.Antigravity.RefreshMode == "lazy") {
 		return antigravityModelCapabilityHints{}
 	}
 	antigravityCapabilityMu.RLock()

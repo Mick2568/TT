@@ -8,7 +8,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
 const (
@@ -154,5 +156,32 @@ func TestAntigravityReloginStillRemovesDisabledOrDeletedAccount(t *testing.T) {
 				t.Fatalf("late catalog restored %v", models)
 			}
 		})
+	}
+}
+
+// Lazy discovery has no background refresh to replace a retained catalog. The
+// next request fetches the new one instead and waits for it.
+func TestAntigravityLazyReloginFetchesNewCatalogOnRequest(t *testing.T) {
+	metadata := authMetadata(t, "antigravity", "first-login", false)
+	metadata["email"] = "owner@example.com"
+	backend := newFakeAuthUpstream()
+	backend.catalogModels = []string{reloginModel, "gemini-4-neon"}
+	h := &reloginHarness{realServiceHarness: startRealService(t, backend, map[string]map[string]any{reloginAuthID: metadata}, func(cfg *config.Config) {
+		cfg.Antigravity.RefreshMode = "lazy"
+	}, nil), metadata: metadata}
+	if reply := h.chat(reloginModel); reply.status != http.StatusOK || !h.serves("gemini-4-neon") {
+		t.Fatalf("first login: status=%d models=%v", reply.status, h.clientModels())
+	}
+	h.svc.WaitAntigravityProbes()
+
+	h.setCatalog(http.StatusOK, reloginModel)
+	metadata["refresh_token"], metadata["access_token"] = "second-login", "access-second-login"
+	writeAuthMetadata(t, h.authDir, reloginAuthID, metadata)
+	h.waitFor("new login to load", func() bool {
+		auth, ok := h.svc.coreManager.GetByID(reloginAuthID)
+		return ok && coreauth.AntigravityAccessToken(auth) == "access-second-login" && !h.serves("gemini-4-neon")
+	})
+	if reply := h.chat(reloginModel); reply.status != http.StatusOK || !h.serves(reloginModel) || h.serves("gemini-4-neon") {
+		t.Fatalf("second login: status=%d models=%v", reply.status, h.clientModels())
 	}
 }
