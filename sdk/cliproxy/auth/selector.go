@@ -1228,7 +1228,7 @@ func isAuthBlockedForModelWithOptions(ctx context.Context, auth *Auth, model str
 	if codexRefreshMissingAccessForRequest(ctx, auth, clientHeaders...) {
 		return true, blockReasonOther, time.Time{}
 	}
-	if hasUnauthorizedAuthFailure(auth) {
+	if auth.CredentialSaveFailed || hasUnauthorizedAuthFailure(auth) {
 		return true, blockReasonOther, time.Time{}
 	}
 	if !ignoreTokenExpiry {

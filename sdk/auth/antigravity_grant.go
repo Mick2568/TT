@@ -88,13 +88,21 @@ type AntigravityExchangeOptions struct {
 // ExchangeAntigravityGrantForAuth checks the rejection journal before sending
 // and records an explicit provider refusal afterwards.
 func ExchangeAntigravityGrantForAuth(ctx context.Context, client *http.Client, auth *coreauth.Auth, refreshToken string, opts AntigravityExchangeOptions) (*AntigravityGrant, error) {
-	if errState := checkCredentialRefreshAllowed("antigravity", auth, refreshToken); errState != nil {
+	lc, errState := beginCredentialRefresh("antigravity", auth, refreshToken)
+	if errState != nil {
 		return nil, errState
 	}
+	defer lc.abort()
 	grant, errGrant := exchangeAntigravityGrantCore(ctx, client, refreshToken, opts.Metadata, opts.TokenURL, opts.LegacyClient, opts.Now)
 	if errGrant != nil {
-		recordCredentialRefreshRejection("antigravity", auth, refreshToken, errGrant)
+		lc.fail(errGrant)
+		return grant, errGrant
 	}
+	nextToken := refreshToken
+	if grant != nil && strings.TrimSpace(grant.RefreshToken) != "" {
+		nextToken = grant.RefreshToken
+	}
+	lc.succeed(nextToken)
 	return grant, errGrant
 }
 

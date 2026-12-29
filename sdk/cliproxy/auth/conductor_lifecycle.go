@@ -511,7 +511,7 @@ func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, aut
 		}
 		// Validate file snapshot freshness under the per-auth mutation gate
 		// without holding m.mu across filesystem I/O.
-		if !auth.FileSnapshotMatchesDisk() {
+		if !auth.FileSnapshotMatchesDisk() || m.skipStaleFileSnapshot(auth) {
 			m.mu.RLock()
 			current := m.auths[auth.ID].Clone()
 			m.mu.RUnlock()
@@ -925,7 +925,7 @@ func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, aut
 	existingBeforeSave := existing.Clone()
 	refreshPatchBeforeSave := auth.CodexRefreshPatch
 	persistMetaMint := (mode == updateModePrepare || mode == updateModeRefresh) && strings.EqualFold(strings.TrimSpace(auth.Provider), "meta")
-	if errPersist := m.persistLocked(ctx, auth); errPersist != nil {
+	if errPersist := m.persistAuthUpdateLocked(ctx, auth, existingBeforeSave, mode); errPersist != nil {
 		// A minted Meta key must reach the store before requests can use it.
 		if persistMetaMint {
 			m.mu.Unlock()
@@ -1356,7 +1356,7 @@ func (m *Manager) Load(ctx context.Context) error {
 		if errWeight := ValidateAuthWeight(auth); errWeight != nil {
 			continue
 		}
-		ApplyRecordedRefreshRejection(auth, now)
+		auth = m.loadedCredentialAuth(auth, previousAuths[auth.ID], now)
 		auth.EnsureIndex()
 		auth.localModelManager = nil
 		if m.usesPublishedModelRoutes(auth) {

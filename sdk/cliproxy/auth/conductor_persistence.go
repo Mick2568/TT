@@ -223,13 +223,13 @@ func (m *Manager) lockAuthMutationWithPersistCancel(ctx context.Context, id stri
 // persistLocked requires m.mu and the credential mutation gate. Never pass a
 // published object to Store.Save: readers and runtime-only writers remain live
 // during I/O. Only the store's delta is merged back, preserving intervening edits.
-func (m *Manager) persistLocked(ctx context.Context, auth *Auth) error {
+func (m *Manager) persistLocked(ctx context.Context, auth *Auth, previousTokens ...string) error {
 	before := auth.Clone()
 	saved := auth.Clone()
 	m.mu.Unlock()
 	fileBefore, _ := persistFileState(saved.Attributes[AttributePath])
 	err := m.persist(ctx, saved)
-	m.trackPersistResult(ctx, saved, fileBefore, err)
+	m.trackPersistResult(ctx, saved, fileBefore, err, previousTokens...)
 	m.mu.Lock()
 	mergeAuthSaveDelta(auth, before, saved, true)
 	return err
@@ -249,7 +249,7 @@ func mergeAuthSaveDelta(target, before, after *Auth, preserveConcurrent bool) {
 		case "ID", "RegistrationEpoch", "CredentialVersion", "Generation",
 			"RejectedAccessToken", "RejectedSIWCAccessToken",
 			"RejectedRefreshToken", "RejectedSIWCRefreshToken", "RenewalWarnedRefreshToken",
-			"RequiresSignIn", "RefreshError", "RenewalEventAt",
+			"RequiresSignIn", "CredentialSaveFailed", "RefreshError", "RenewalEventAt",
 			"AdoptedAt", "InferenceVerified", "LastInferenceVerifiedAt",
 			"RenewalVerified", "LastRenewalVerifiedAt":
 			continue
@@ -485,6 +485,7 @@ func preserveManagerOwnedRuntimeState(target, current *Auth) {
 	target.RejectedSIWCRefreshToken = current.RejectedSIWCRefreshToken
 	target.RenewalWarnedRefreshToken = current.RenewalWarnedRefreshToken
 	target.RequiresSignIn = current.RequiresSignIn
+	target.CredentialSaveFailed = current.CredentialSaveFailed
 	target.RefreshError = cloneError(current.RefreshError)
 	target.RenewalEventAt = current.RenewalEventAt
 	target.AdoptedAt = current.AdoptedAt

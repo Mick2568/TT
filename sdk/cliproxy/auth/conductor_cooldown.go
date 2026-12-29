@@ -5092,7 +5092,7 @@ func isManagedSafeOAuthErrorCode(provider, code string) bool {
 		return false
 	}
 	switch normalizedRefreshCode(code) {
-	case "refresh_token_revoked", "invalid_rapt", "unauthorized_client":
+	case "refresh_token_revoked", "invalid_rapt", "unauthorized_client", "credential_save_failed":
 		return true
 	default:
 		return false

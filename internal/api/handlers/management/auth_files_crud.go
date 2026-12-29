@@ -624,7 +624,7 @@ func clearDeletedAuthRefreshState(path string, data []byte) {
 	if strings.TrimSpace(provider) == "" {
 		return
 	}
-	coreauth.ClearCredentialRefreshState(&coreauth.Auth{
+	coreauth.ClearDeletedCredentialRefreshState(&coreauth.Auth{
 		Provider: provider,
 		Attributes: map[string]string{
 			coreauth.AttributePath:   path,

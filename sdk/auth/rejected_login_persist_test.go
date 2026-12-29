@@ -392,8 +392,11 @@ func TestNonRejectionResponsesDoNotRecordAndRecover(t *testing.T) {
 				if got := svc.count(); got != callsBefore+1 {
 					t.Fatalf("recovery provider calls = %d, want %d", got, callsBefore+1)
 				}
-				if _, errStat := os.Stat(filepath.Join(dir, ".refresh-state")); !os.IsNotExist(errStat) {
-					t.Fatalf("successful refresh created .refresh-state, stat err = %v", errStat)
+				family, _ := refreshstate.FamilyForProvider(provider)
+				rotated := refreshstate.ForDir(dir).Check(family, recoveryToken)
+				wantNext := refreshstate.Fingerprint(family, "new-refresh")
+				if rotated.Status != refreshstate.StatusRotated || rotated.Next != wantNext {
+					t.Fatalf("successful refresh state = %+v, want rotated next=%s (old token replaced)", rotated, wantNext)
 				}
 			})
 		}

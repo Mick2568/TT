@@ -403,27 +403,31 @@ func RefreshGoogleUltra(ctx context.Context, cfg *config.Config, auth *coreauth.
 		return nil, errors.New("google-ultra: missing credential")
 	}
 	refreshToken := GoogleUltraRefreshToken(auth)
-	if errState := checkCredentialRefreshAllowed("google-ultra", auth, refreshToken); errState != nil {
+	lc, errState := beginCredentialRefresh("google-ultra", auth, refreshToken)
+	if errState != nil {
 		return nil, errState
 	}
+	defer lc.abort()
 	dpopCfg, authSvc := prepareGoogleUltraRefresh(cfg, auth, httpClient, tokenURL)
 	tokenResp, errRefresh := authSvc.RefreshTokens(ctx, refreshToken, dpopCfg)
 	if errRefresh != nil {
-		recordCredentialRefreshRejection("google-ultra", auth, refreshToken, errRefresh)
+		lc.fail(errRefresh)
 		return nil, errRefresh
 	}
-
-	updated := auth.Clone()
-	if updated.Metadata == nil {
-		updated.Metadata = make(map[string]any)
-	}
-	now := time.Now()
-	expiredAt := now.Add(time.Duration(tokenResp.ExpiresIn) * time.Second)
 	nextRefreshToken := refreshToken
 	if tokenResp.RefreshToken != "" {
 		nextRefreshToken = tokenResp.RefreshToken
 	}
+	lc.succeed(nextRefreshToken)
+	return buildGoogleUltraRefreshedAuth(auth, tokenResp, dpopCfg, nextRefreshToken, time.Now()), nil
+}
 
+func buildGoogleUltraRefreshedAuth(auth *coreauth.Auth, tokenResp *googleultra.TokenResponse, dpopCfg *googleultra.DPoPConfig, nextRefreshToken string, now time.Time) *coreauth.Auth {
+	updated := auth.Clone()
+	if updated.Metadata == nil {
+		updated.Metadata = make(map[string]any)
+	}
+	expiredAt := now.Add(time.Duration(tokenResp.ExpiresIn) * time.Second)
 	updated.Metadata["type"] = constant.GoogleUltra
 	updated.Metadata["access_token"] = tokenResp.AccessToken
 	updated.Metadata["refresh_token"] = nextRefreshToken
@@ -482,5 +486,5 @@ func RefreshGoogleUltra(ctx context.Context, cfg *config.Config, auth *coreauth.
 
 	updated.LastRefreshedAt = now
 	updated.UpdatedAt = now
-	return updated, nil
+	return updated
 }

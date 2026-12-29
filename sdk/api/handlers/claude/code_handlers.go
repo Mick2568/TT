@@ -630,6 +630,8 @@ func (h *ClaudeCodeAPIHandler) toClaudeErrorWithResolvedStatus(msg *interfaces.E
 	}
 	if clienterror.IsClaudeThreadNotFound(status, errors.New(errText)) {
 		response.Error.Details = &claudeErrorDetails{ErrorCode: "thread_not_found"}
+	} else if coreauth.IsCredentialSaveFailedError(errCause) {
+		response.Error.Code = handlers.CredentialSaveFailedCode
 	} else if coreauth.IsTerminalAuthError(errCause) {
 		response.Error.Code = handlers.UpstreamAuthenticationRequiredCode
 	}
