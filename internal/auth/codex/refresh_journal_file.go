@@ -55,7 +55,7 @@ func (j *FileRefreshJournal) RefreshClaim(ctx context.Context, key string) (bool
 		return false, &RefreshPreSendError{Stage: "claim", Cause: errPath}
 	}
 	if errMkdir := os.MkdirAll(filepath.Dir(path), 0o700); errMkdir != nil {
-		return false, &RefreshPreSendError{Stage: "claim", Cause: errMkdir}
+		return false, &RefreshPreSendError{Stage: "claim", Cause: &RefreshStorageError{Cause: errMkdir}}
 	}
 	if errMkdir := os.Mkdir(path, 0o700); errMkdir != nil {
 		if errors.Is(errMkdir, os.ErrExist) {
@@ -72,7 +72,7 @@ func (j *FileRefreshJournal) RefreshClaim(ctx context.Context, key string) (bool
 			log.Warnf("sync parent after removing unsynced refresh claim: %v", errParentSync)
 			return false, errors.Join(errSync, errParentSync)
 		}
-		return false, &RefreshPreSendError{Stage: "claim", Cause: errSync}
+		return false, &RefreshPreSendError{Stage: "claim", Cause: &RefreshStorageError{Cause: errSync}}
 	}
 	return true, nil
 }
@@ -253,7 +253,7 @@ func syncRefreshClaimDirectoriesWith(
 
 func classifyClaimMkdirError(err error) error {
 	if isDefiniteClaimMkdirPreSendError(err) {
-		return &RefreshPreSendError{Stage: "claim", Cause: err}
+		return &RefreshPreSendError{Stage: "claim", Cause: &RefreshStorageError{Cause: err}}
 	}
 	return err
 }

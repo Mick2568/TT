@@ -183,9 +183,23 @@ func (e *CodexExecutor) Refresh(ctx context.Context, auth *cliproxyauth.Auth) (*
 			outAuth, errInner = e.refreshLocked(ctx, auth, diskPath, homeEnabled)
 			return errInner
 		})
-		return outAuth, errLock
+		return outAuth, codexRefreshStorageFailure(auth, errLock)
 	}
-	return e.refreshLocked(ctx, auth, "", homeEnabled)
+	outAuth, errRefresh := e.refreshLocked(ctx, auth, "", homeEnabled)
+	return outAuth, codexRefreshStorageFailure(auth, errRefresh)
+}
+
+// codexRefreshStorageFailure reports a refresh that local storage stopped before
+// it was sent. A login that already needs a new sign-in keeps that reason.
+func codexRefreshStorageFailure(auth *cliproxyauth.Auth, err error) error {
+	if !codexauth.IsRefreshStorageError(err) {
+		return err
+	}
+	if auth.RequiresSignIn && auth.RefreshError != nil {
+		return auth.RefreshError
+	}
+	log.Warnf("codex executor: refresh of %s not sent, login storage is not writable: %v", auth.ID, err)
+	return cliproxyauth.CredentialSaveFailedError()
 }
 
 func (e *CodexExecutor) refreshLocked(ctx context.Context, auth *cliproxyauth.Auth, diskPath string, homeEnabled bool) (*cliproxyauth.Auth, error) {

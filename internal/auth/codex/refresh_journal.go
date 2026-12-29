@@ -87,6 +87,25 @@ func IsRefreshPreSendError(err error) bool {
 	return errors.As(err, &preSend)
 }
 
+// RefreshStorageError reports that local storage refused a write that must succeed
+// before a refresh grant may be sent, so the grant is still unused.
+type RefreshStorageError struct{ Cause error }
+
+func (e *RefreshStorageError) Error() string { return e.Cause.Error() }
+
+func (e *RefreshStorageError) Unwrap() error { return e.Cause }
+
+// IsRefreshStorageError reports whether local storage alone stopped the refresh.
+// With two login partitions, neither may have been sent.
+func IsRefreshStorageError(err error) bool {
+	var storage *RefreshStorageError
+	if !errors.As(err, &storage) {
+		return false
+	}
+	var partitions *PartitionRefreshError
+	return !errors.As(err, &partitions) || IsRefreshPreSendError(err)
+}
+
 // RefreshOutcomeUnknownError preserves the stage without exposing transport URLs,
 // response bodies, or credentials in diagnostic messages.
 type RefreshOutcomeUnknownError struct {

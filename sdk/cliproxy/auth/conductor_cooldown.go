@@ -5085,14 +5085,14 @@ func isKnownSafeOAuthErrorCode(code string) bool {
 }
 
 func isManagedSafeOAuthErrorCode(provider, code string) bool {
-	if isKnownSafeOAuthErrorCode(code) {
+	if isKnownSafeOAuthErrorCode(code) || normalizedRefreshCode(code) == "credential_save_failed" {
 		return true
 	}
 	if !managedRefreshProvider(provider) {
 		return false
 	}
 	switch normalizedRefreshCode(code) {
-	case "refresh_token_revoked", "invalid_rapt", "unauthorized_client", "credential_save_failed":
+	case "refresh_token_revoked", "invalid_rapt", "unauthorized_client":
 		return true
 	default:
 		return false
