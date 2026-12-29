@@ -202,6 +202,36 @@ func TestRejectedRefreshRecordsAndBlocksAllProviders(t *testing.T) {
 	}
 }
 
+func TestStructured401InvalidGrantRecordsAndBlocks(t *testing.T) {
+	for _, tc := range []struct {
+		provider string
+		family   string
+	}{
+		{"claude", "claude"},
+		{"antigravity", "gemini"},
+		{"google-ultra", "gemini"},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			dir := t.TempDir()
+			token := "structured-401-" + tc.provider
+			svc := &rejFakeService{flavor: tc.provider, request: rejMode{status: http.StatusUnauthorized, body: `{"error":"invalid_grant"}`}}
+			client := &http.Client{Transport: svc}
+			_, errFirst := RefreshCredential(context.Background(), rejTestConfig(), rejTestAuth(t, dir, tc.provider, token, true), client)
+			if errFirst == nil || svc.count() != 1 {
+				t.Fatalf("first 401 structured rejection = err %v calls %d", errFirst, svc.count())
+			}
+			if res := refreshstate.ForDir(dir).Check(tc.family, token); res.Status != refreshstate.StatusRejected || res.Code != "invalid_grant" {
+				t.Fatalf("record after 401 structured rejection = %+v", res)
+			}
+			svc.set(rejMode{status: http.StatusOK})
+			_, errSecond := RefreshCredential(context.Background(), rejTestConfig(), rejTestAuth(t, dir, tc.provider, token, true), client)
+			if errSecond == nil || svc.count() != 1 {
+				t.Fatalf("second refresh = err %v calls %d, want blocked", errSecond, svc.count())
+			}
+		})
+	}
+}
+
 func TestManagerLoginClearsRefreshStateRecord(t *testing.T) {
 	for _, tc := range []struct {
 		provider string
@@ -318,6 +348,11 @@ func TestNonRejectionResponsesDoNotRecordAndRecover(t *testing.T) {
 		{"timeout_408_invalid_grant_body", rejMode{status: http.StatusRequestTimeout, body: `{"error":"invalid_grant"}`}},
 		{"rate_429_invalid_grant_body", rejMode{status: http.StatusTooManyRequests, body: `{"error":"invalid_grant"}`}},
 		{"server_500_invalid_grant_body", rejMode{status: http.StatusInternalServerError, body: `{"error":"invalid_grant"}`}},
+		{"html_401_block", rejMode{status: http.StatusUnauthorized, body: `<html><body>login to wifi</body></html>`}},
+		{"empty_401", rejMode{status: http.StatusUnauthorized, body: ``}},
+		{"plain_text_401", rejMode{status: http.StatusUnauthorized, body: `proxy authentication required`}},
+		{"invalid_request_400_mentions_invalid_grant", rejMode{status: http.StatusBadRequest, body: `{"error":"invalid_request","error_description":"missing parameter for invalid_grant test"}`}},
+		{"invalid_request_401_mentions_invalid_grant", rejMode{status: http.StatusUnauthorized, body: `{"error":"invalid_request","error_description":"mention invalid_grant"}`}},
 		{"html_403_block", rejMode{status: http.StatusForbidden, body: `<html><body>Access blocked invalid_grant</body></html>`}},
 		{"unreadable_400", rejMode{status: http.StatusBadRequest, body: `not a structured oauth answer`}},
 		{"account_on_hold", rejMode{status: http.StatusBadRequest, body: `{"error":"invalid_grant","error_description":"account_on_hold","error_uri":"https://claude.ai/restricted?ref=1"}`}},

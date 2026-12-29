@@ -1010,7 +1010,14 @@ func TestAntigravityOAuthTokenNon2xxAllowlistsErrorFields(t *testing.T) {
 	})
 
 	t.Run("refreshTokenSingleFlight preserves error code and excludes extra JSON fields", func(t *testing.T) {
-		_, errRef := exec.refreshTokenSingleFlight(ctx, auth, "rt-allowlist-check")
+		refreshAuth := &cliproxyauth.Auth{
+			ID:       "cred-oauth-allowlist-refresh",
+			Provider: "antigravity",
+			Metadata: map[string]any{
+				"refresh_token": "rt-allowlist-check",
+			},
+		}
+		_, errRef := exec.refreshTokenSingleFlight(ctx, refreshAuth, "rt-allowlist-check")
 		if errRef == nil {
 			t.Fatal("refreshTokenSingleFlight() error = nil, want non-nil")
 		}
