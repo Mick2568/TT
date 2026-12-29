@@ -557,16 +557,18 @@ func runChatScenario(t *testing.T, sc loginScenario, model string) apiReply {
 }
 
 func TestAntigravityLoginRequiredDoesNotApplyOutsideRejectedLoginPool(t *testing.T) {
-	t.Run("typo_model", func(t *testing.T) {
-		const token = "typo-rejected-token"
-		reply := runChatScenario(t, loginScenario{
-			files: map[string]map[string]any{"antigravity.json": authMetadata(t, "antigravity", token, true)},
-			seed:  func(dir string) { seedRejectedLogin(t, dir, "antigravity", token) },
-		}, "gpt-typo-model")
-		if reply.status != http.StatusBadRequest || reply.code == loginRejectedWireCode {
-			t.Fatalf("status=%d code=%q, want plain 400", reply.status, reply.code)
-		}
-	})
+	for _, model := range []string{"gpt-typo-model", "gemini-3-flsh", "gemini-does-not-exist"} {
+		t.Run("typo_"+model, func(t *testing.T) {
+			const token = "typo-rejected-token"
+			reply := runChatScenario(t, loginScenario{
+				files: map[string]map[string]any{"antigravity.json": authMetadata(t, "antigravity", token, true)},
+				seed:  func(dir string) { seedRejectedLogin(t, dir, "antigravity", token) },
+			}, model)
+			if reply.status != http.StatusBadRequest || reply.code == loginRejectedWireCode {
+				t.Fatalf("status=%d code=%q, want plain 400", reply.status, reply.code)
+			}
+		})
+	}
 	t.Run("no_antigravity_account", func(t *testing.T) {
 		reply := runChatScenario(t, loginScenario{files: map[string]map[string]any{}}, "gemini-3-flash")
 		if reply.status != http.StatusBadRequest {
@@ -609,6 +611,21 @@ func TestAntigravityLoginRequiredDoesNotApplyOutsideRejectedLoginPool(t *testing
 			t.Fatalf("status=%d code=%q, want 400", reply.status, reply.code)
 		}
 	})
+	t.Run("other_account_without_catalog", func(t *testing.T) {
+		const rejectedToken = "mixed-rejected-token"
+		backend := newFakeAuthUpstream()
+		backend.catalogStatus = http.StatusInternalServerError
+		h := startRealService(t, backend, map[string]map[string]any{
+			"rejected.json": authMetadata(t, "antigravity", rejectedToken, true),
+			"healthy.json":  authMetadata(t, "antigravity", "mixed-healthy-token", false),
+		}, nil, func(dir string) {
+			seedRejectedLogin(t, dir, "antigravity", rejectedToken)
+		})
+		reply := h.chat("gemini-3-flash")
+		if reply.status != http.StatusBadRequest {
+			t.Fatalf("status=%d code=%q, want 400", reply.status, reply.code)
+		}
+	})
 	t.Run("other_healthy_antigravity_account", func(t *testing.T) {
 		const rejectedToken = "pool-rejected-token"
 		backend := newFakeAuthUpstream()
@@ -638,6 +655,7 @@ func TestAntigravityLoginRequiredModelMatchingAndExclusions(t *testing.T) {
 		h := startRealService(t, nil, map[string]map[string]any{"antigravity.json": metadata}, nil, func(dir string) {
 			seedRejectedLogin(t, dir, "antigravity", token)
 		})
+		h.waitFor("account aliases loaded", func() bool { return h.chat("agy/my-gem(high)").status == http.StatusServiceUnavailable })
 		for _, model := range []string{"agy/gemini-3-flash(high)", "agy/my-gem(high)", "claude-opus-4-6-thinking"} {
 			reply := h.chat(model)
 			if reply.status != http.StatusServiceUnavailable || reply.code != loginRejectedWireCode {
@@ -664,6 +682,10 @@ func TestAntigravityLoginRequiredModelMatchingAndExclusions(t *testing.T) {
 		metadata["excluded_models"] = []string{"gemini-3-flash"}
 		h := startRealService(t, nil, map[string]map[string]any{"antigravity.json": metadata}, nil, func(dir string) {
 			seedRejectedLogin(t, dir, "antigravity", token)
+		})
+		h.waitFor("account exclusions loaded", func() bool {
+			auth, ok := h.svc.coreManager.GetByID("antigravity.json")
+			return ok && auth.Attributes["excluded_models"] != ""
 		})
 		excluded := h.chat("gemini-3-flash")
 		if excluded.status != http.StatusBadRequest {

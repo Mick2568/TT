@@ -22,8 +22,30 @@ func TestAntigravityRejectedLoginModelExclusionPriority(t *testing.T) {
 		"one account still offers the model": {[]*Auth{excludes, plain}, &config.Config{}, true},
 		"every account excludes the model":   {[]*Auth{excludes, excludes}, &config.Config{}, false},
 	} {
-		if got := antigravityRejectedLoginOwnsModel(tc.auths, tc.cfg, model); got != tc.want {
+		if got := (&Manager{}).antigravityAccountsOfferModel(tc.auths, tc.cfg, model); got != tc.want {
 			t.Errorf("%s: got %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+func TestAntigravityRejectedLoginModelNames(t *testing.T) {
+	auths := []*Auth{{Provider: "antigravity"}}
+	for model, want := range map[string]bool{
+		"gemini-3-flash":             true,
+		"gemini-3-flash(high)":       true,
+		"gemini-4-hydrogen":          true,
+		"gemini-4-hydrogen-low":      true,
+		"claude-opus-4-6-thinking":   true,
+		"gemini-does-not-exist":      false,
+		"gemini-3-flsh":              false,
+		"gemini-3.5-flsh-lite":       false,
+		"gemini-4-hydrogn-low":       false,
+		"antigravity/gemini-3-flash": false,
+		"auto":                       false,
+		"":                           false,
+	} {
+		if got := (&Manager{}).antigravityAccountsOfferModel(auths, &config.Config{}, model); got != want {
+			t.Errorf("%q: got %v, want %v", model, got, want)
 		}
 	}
 }
