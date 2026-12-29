@@ -650,15 +650,7 @@ func effectiveProxyURL(ctx context.Context, cfg *config.Config, auth *cliproxyau
 	if proxyURL := cliproxyexecutor.RequestProxyURL(ctx); proxyURL != "" {
 		return proxyURL
 	}
-	if auth != nil {
-		if proxyURL := strings.TrimSpace(auth.ProxyURL); proxyURL != "" {
-			return proxyURL
-		}
-	}
-	if cfg != nil {
-		return strings.TrimSpace(cfg.ProxyURL)
-	}
-	return ""
+	return cliproxyauth.ProxyURLFor(cfg, auth)
 }
 
 // blockedProxyTransport fails every request that was meant to use an unusable proxy setting.
