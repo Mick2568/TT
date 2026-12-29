@@ -68,15 +68,7 @@ func (h *Handler) UploadAuthFile(c *gin.Context) {
 	}
 	if len(fileHeaders) == 1 {
 		if _, errUpload := h.storeUploadedAuthFile(ctx, fileHeaders[0]); errUpload != nil {
-			if errors.Is(errUpload, errAuthFileMustBeJSON) {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "file must be .json"})
-				return
-			}
-			if errors.Is(errUpload, errInvalidAuthFile) {
-				c.JSON(http.StatusBadRequest, gin.H{"error": errUpload.Error()})
-				return
-			}
-			c.JSON(http.StatusInternalServerError, gin.H{"error": errUpload.Error()})
+			respondUploadAuthFileError(c, errUpload)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
@@ -132,14 +124,23 @@ func (h *Handler) UploadAuthFile(c *gin.Context) {
 		return
 	}
 	if err = h.writeAuthFile(ctx, filepath.Base(name), data); err != nil {
-		status := http.StatusInternalServerError
-		if errors.Is(err, errInvalidAuthFile) {
-			status = http.StatusBadRequest
-		}
-		c.JSON(status, gin.H{"error": err.Error()})
+		respondUploadAuthFileError(c, err)
 		return
 	}
 	c.JSON(200, gin.H{"status": "ok"})
+}
+
+func respondUploadAuthFileError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, errAuthFileMustBeJSON):
+		c.JSON(http.StatusBadRequest, gin.H{"error": "file must be .json"})
+	case errors.Is(err, errInvalidAuthFile):
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	case coreauth.IsAccountLimitExceededError(err):
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+	default:
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+	}
 }
 
 // Delete auth files: single by name or all
@@ -315,20 +316,22 @@ func (h *Handler) writeAuthFile(ctx context.Context, name string, data []byte) e
 	if err != nil {
 		return err
 	}
-	release := h.beginSIWCFileMutation(ctx, dst)
-	defer release()
-	if errWrite := h.writeAuthFileBytes(dst, data, auth); errWrite != nil {
-		return fmt.Errorf("failed to write file: %w", errWrite)
-	}
-	if err := h.upsertAuthRecord(ctx, auth); err != nil {
-		return err
-	}
-	if h.postAuthPersistHook != nil {
-		if errHook := h.postAuthPersistHook(ctx, auth); errHook != nil {
-			return fmt.Errorf("post-auth persist hook failed: %w", errHook)
+	return sdkAuth.WriteAuthFileWithinAccountLimit(ctx, h.configSnapshot(), dst, []*coreauth.Auth{auth}, func() error {
+		release := h.beginSIWCFileMutation(ctx, dst)
+		defer release()
+		if errWrite := h.writeAuthFileBytes(dst, data, auth); errWrite != nil {
+			return fmt.Errorf("failed to write file: %w", errWrite)
 		}
-	}
-	return nil
+		if err := h.upsertAuthRecord(ctx, auth); err != nil {
+			return err
+		}
+		if h.postAuthPersistHook != nil {
+			if errHook := h.postAuthPersistHook(ctx, auth); errHook != nil {
+				return fmt.Errorf("post-auth persist hook failed: %w", errHook)
+			}
+		}
+		return nil
+	})
 }
 
 func (h *Handler) writeAuthFileV8(ctx context.Context, name string, data []byte) error {
@@ -349,26 +352,28 @@ func (h *Handler) writeAuthFileV8(ctx context.Context, name string, data []byte)
 	}
 	needCodexLock := h.shouldLockCodexAuthFileV8(dst, metadata, auths)
 
-	release := h.beginSIWCFileMutation(ctx, dst)
-	defer release()
+	return sdkAuth.WriteAuthFileWithinAccountLimit(ctx, h.configSnapshot(), dst, auths, func() error {
+		release := h.beginSIWCFileMutation(ctx, dst)
+		defer release()
 
-	if errWrite := h.writeAuthFileBytesV8(dst, data, needCodexLock); errWrite != nil {
-		return fmt.Errorf("failed to write file: %w", errWrite)
-	}
-	if errReconcile := h.reconcileV8UploadedAuths(ctx, dst, auths); errReconcile != nil {
-		return errReconcile
-	}
-	if h.postAuthPersistHook != nil {
-		for _, auth := range auths {
-			if auth == nil {
-				continue
-			}
-			if errHook := h.postAuthPersistHook(ctx, auth); errHook != nil {
-				return fmt.Errorf("post-auth persist hook failed: %w", errHook)
+		if errWrite := h.writeAuthFileBytesV8(dst, data, needCodexLock); errWrite != nil {
+			return fmt.Errorf("failed to write file: %w", errWrite)
+		}
+		if errReconcile := h.reconcileV8UploadedAuths(ctx, dst, auths); errReconcile != nil {
+			return errReconcile
+		}
+		if h.postAuthPersistHook != nil {
+			for _, auth := range auths {
+				if auth == nil {
+					continue
+				}
+				if errHook := h.postAuthPersistHook(ctx, auth); errHook != nil {
+					return fmt.Errorf("post-auth persist hook failed: %w", errHook)
+				}
 			}
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 func (h *Handler) writeAuthFileBytesV8(dst string, data []byte, lockCodex bool) error {

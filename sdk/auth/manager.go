@@ -80,34 +80,16 @@ func (m *Manager) Login(ctx context.Context, provider string, cfg *config.Config
 	if m.store == nil {
 		return record, "", nil
 	}
+	if cfg != nil {
+		ctx = coreauth.WithAccountLimitConfig(ctx, cfg)
+	}
 
 	if strings.EqualFold(record.Provider, "antigravity") {
 		return m.saveAntigravityLogin(ctx, cfg, record, loginProxyURL)
 	}
 	if strings.EqualFold(record.Provider, googleultraauth.ProviderID) {
-		if cfg != nil {
-			if dirSetter, okDir := m.store.(interface{ SetBaseDir(string) }); okDir {
-				dirSetter.SetBaseDir(cfg.AuthDir)
-			}
-		}
-		matched, filenameConflict, errMatch := googleultraauth.FindMatchingCredential(ctx, m.store, record)
-		if errMatch != nil {
+		if errMatch := applyGoogleUltraLoginMatch(ctx, m.store, cfg, record); errMatch != nil {
 			return record, "", errMatch
-		}
-		if matched != nil {
-			existingFile := strings.TrimSpace(matched.FileName)
-			if existingFile == "" {
-				existingFile = filepath.Base(strings.TrimSpace(matched.ID))
-			}
-			if existingFile != "" {
-				record.FileName = existingFile
-				record.ID = existingFile
-			}
-			coreauth.MergeExistingAuthMetadata(record, matched.Metadata)
-		} else if filenameConflict {
-			subFile := googleultraauth.SubjectCredentialFileName(metadataStringValue(record.Metadata, "account_id"))
-			record.FileName = subFile
-			record.ID = subFile
 		}
 	}
 	if cfg != nil {
@@ -208,6 +190,34 @@ func (m *Manager) Login(ctx context.Context, provider string, cfg *config.Config
 		}
 	}
 	return record, savedPath, nil
+}
+
+func applyGoogleUltraLoginMatch(ctx context.Context, store coreauth.Store, cfg *config.Config, record *coreauth.Auth) error {
+	if cfg != nil {
+		if dirSetter, okDir := store.(interface{ SetBaseDir(string) }); okDir {
+			dirSetter.SetBaseDir(cfg.AuthDir)
+		}
+	}
+	matched, filenameConflict, errMatch := googleultraauth.FindMatchingCredential(ctx, store, record)
+	if errMatch != nil {
+		return errMatch
+	}
+	if matched != nil {
+		existingFile := strings.TrimSpace(matched.FileName)
+		if existingFile == "" {
+			existingFile = filepath.Base(strings.TrimSpace(matched.ID))
+		}
+		if existingFile != "" {
+			record.FileName = existingFile
+			record.ID = existingFile
+		}
+		coreauth.MergeExistingAuthMetadata(record, matched.Metadata)
+	} else if filenameConflict {
+		subFile := googleultraauth.SubjectCredentialFileName(metadataStringValue(record.Metadata, "account_id"))
+		record.FileName = subFile
+		record.ID = subFile
+	}
+	return nil
 }
 
 func configWithLoginProxy(cfg *config.Config, proxyURL string) *config.Config {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/MoeForge/moego/json"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
+	sdkAuth "github.com/router-for-me/CLIProxyAPI/v8/sdk/auth"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
@@ -416,11 +417,14 @@ func (h *Host) saveAuthFile(ctx context.Context, name string, data []byte) (stri
 	if errBuild != nil {
 		return "", errBuild
 	}
-	if errWrite := os.WriteFile(dst, data, 0o600); errWrite != nil {
-		return "", fmt.Errorf("failed to write auth file: %w", errWrite)
-	}
-	if errUpsert := h.upsertAuthRecordsForPath(ctx, dst, auths); errUpsert != nil {
-		return "", errUpsert
+	errSave := sdkAuth.WriteAuthFileWithinAccountLimit(ctx, h.currentRuntimeConfig(), dst, auths, func() error {
+		if errWrite := os.WriteFile(dst, data, 0o600); errWrite != nil {
+			return fmt.Errorf("failed to write auth file: %w", errWrite)
+		}
+		return h.upsertAuthRecordsForPath(ctx, dst, auths)
+	})
+	if errSave != nil {
+		return "", errSave
 	}
 	return dst, nil
 }

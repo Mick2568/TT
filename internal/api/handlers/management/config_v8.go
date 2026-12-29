@@ -233,18 +233,16 @@ func (h *Handler) ConfigV8(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_config", "message": errNormalize.Error()})
 		return
 	}
-	for _, source := range [][]byte{data, rootUpdate} {
-		if source == nil {
-			continue
-		}
-		if errValidate := config.ValidateConfigSave(source, normalized); errValidate != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_config", "message": errValidate.Error()})
-			return
-		}
+	if errValidate := validateConfigV8SaveSources(data, rootUpdate, normalized); errValidate != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_config", "message": errValidate.Error()})
+		return
 	}
 	data = normalized
 	// Save the validated canonical tree directly: projecting runtime defaults
 	// back onto it loses explicit nulls, empty maps, and opaque plugin settings.
+	if rejectAccountLimitConfigChange(c, h.accountLimitAuthsLocked(), h.savedCfg, next) {
+		return
+	}
 	saved, errSave := config.WriteConfigFileCAS(h.configFilePath, onDisk, data)
 	if errors.Is(errSave, config.ErrConfigFileChanged) {
 		if current, errCurrent := config.ReadConfigFileSnapshot(h.configFilePath); errCurrent == nil {
@@ -281,6 +279,18 @@ func (h *Handler) ConfigV8(c *gin.Context) {
 	c.Header("ETag", configV8ETag(next.SourceHash))
 	useConfigServerID(c, id)
 	c.JSON(http.StatusOK, gin.H{"status": "ok", "config-version": 8, "server-id": id})
+}
+
+func validateConfigV8SaveSources(data, rootUpdate, normalized []byte) error {
+	for _, source := range [][]byte{data, rootUpdate} {
+		if source == nil {
+			continue
+		}
+		if errValidate := config.ValidateConfigSave(source, normalized); errValidate != nil {
+			return errValidate
+		}
+	}
+	return nil
 }
 
 func configV8RawYAMLRequested(c *gin.Context) bool {

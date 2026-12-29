@@ -18,6 +18,7 @@ const (
 	FamilyGPT    = "gpt"
 	FamilyGemini = "gemini"
 
+	HealthReasonAccountLimitExceeded = AccountLimitExceededCode
 	HealthReasonNoAccount            = "no_account"
 	HealthReasonCredentialSaveFailed = "credential_save_failed"
 	HealthReasonLoginRequired        = "login_required"
@@ -29,13 +30,14 @@ const (
 
 // healthReasonRanks orders the reasons when accounts of one family differ.
 var healthReasonRanks = map[string]int{
-	HealthReasonNoAccount:            1,
-	HealthReasonCredentialSaveFailed: 2,
-	HealthReasonLoginRequired:        3,
-	HealthReasonProxyNotConfigured:   4,
-	HealthReasonProxyUnreachable:     5,
-	HealthReasonOAuthClientRejected:  6,
-	HealthReasonAccountDisabled:      7,
+	HealthReasonAccountLimitExceeded: 1,
+	HealthReasonNoAccount:            2,
+	HealthReasonCredentialSaveFailed: 3,
+	HealthReasonLoginRequired:        4,
+	HealthReasonProxyNotConfigured:   5,
+	HealthReasonProxyUnreachable:     6,
+	HealthReasonOAuthClientRejected:  7,
+	HealthReasonAccountDisabled:      8,
 }
 
 // FamilyHealth is the read-only health summary for one provider family.
@@ -86,8 +88,18 @@ func (m *Manager) FamilyHealth(ctx context.Context, family string, now time.Time
 	var states []accountState
 	addresses := make(map[string]struct{})
 	recordNotSaved := false
+	auths := m.List()
+	if accountLimitExceededForFamily(auths, cfg, family) {
+		for _, auth := range auths {
+			if auth != nil && healthFamilyForProvider(auth.Provider) == family && authRecordNotSaved(auth) {
+				recordNotSaved = true
+				break
+			}
+		}
+		return FamilyHealth{Family: family, Reason: HealthReasonAccountLimitExceeded, RecordNotSaved: recordNotSaved}
+	}
 	policy := RefreshPolicyForConfig(cfg)
-	for _, auth := range m.List() {
+	for _, auth := range auths {
 		if auth == nil || healthFamilyForProvider(auth.Provider) != family {
 			continue
 		}

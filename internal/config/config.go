@@ -67,6 +67,13 @@ type Config struct {
 	// AuthDir is the directory where authentication token files are stored.
 	AuthDir string `yaml:"auth-dir" json:"-"`
 
+	// ClaudeAccountLimit caps Claude login accounts and API keys. 0 means unlimited.
+	ClaudeAccountLimit int `yaml:"claude-account-limit" json:"claude-account-limit"`
+	// GPTAccountLimit caps GPT (Codex) login accounts and API keys. 0 means unlimited.
+	GPTAccountLimit int `yaml:"gpt-account-limit" json:"gpt-account-limit"`
+	// GeminiAccountLimit caps Gemini family accounts and API keys. 0 means unlimited.
+	GeminiAccountLimit int `yaml:"gemini-account-limit" json:"gemini-account-limit"`
+
 	// Debug enables or disables debug-level logging and other debug features.
 	Debug bool `yaml:"debug" json:"debug"`
 

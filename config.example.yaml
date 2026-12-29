@@ -201,6 +201,15 @@ access:
 #     max-string-bytes: 256
 #     staging-retention: 1m
 
+# Optional per-provider account limits. Each limit counts login accounts and
+# API keys for that provider family; 0 means unlimited (the default).
+# Negative or non-integer values refuse startup. Legacy flat keys
+# (claude-account-limit, gpt-account-limit, gemini-account-limit) map here.
+account-limits:
+  claude: 0
+  gpt: 0
+  gemini: 0
+
 # Routing strategy for selecting credentials when multiple match.
 routing:
   strategy: "round-robin" # round-robin (default), weighted-round-robin, fill-first

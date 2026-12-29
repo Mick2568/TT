@@ -38,6 +38,7 @@ const attemptMaxIdleTime = 2 * time.Hour
 // Handler aggregates config reference, persistence path and helpers.
 type Handler struct {
 	cfg                     *config.Config
+	savedCfg                *config.Config
 	configFilePath          string
 	mu                      sync.Mutex
 	authStatusMu            sync.Mutex
@@ -79,6 +80,7 @@ func NewHandler(cfg *config.Config, configFilePath string, manager *coreauth.Man
 
 	h := &Handler{
 		cfg:                 cfg.CloneForRuntime(),
+		savedCfg:            cfg.CloneForRuntime(),
 		configFilePath:      configFilePath,
 		failedAttempts:      make(map[string]*attemptInfo),
 		authManager:         manager,
@@ -144,6 +146,11 @@ func (h *Handler) SetConfig(cfg *config.Config) {
 		prevSecretHash = h.cfg.RemoteManagement.SecretKey
 	}
 	h.cfg = cloned
+	if cloned != nil {
+		h.savedCfg = cloned.CloneForRuntime()
+	} else {
+		h.savedCfg = nil
+	}
 	nextSecretHash := ""
 	if cloned != nil {
 		nextSecretHash = cloned.RemoteManagement.SecretKey
@@ -253,6 +260,7 @@ func (h *Handler) reloadSnapshotConfigLocked() configReloadSnapshot {
 		return configReloadSnapshot{}
 	}
 	h.reloadGeneration++
+	h.savedCfg = h.cfg.CloneForRuntime()
 	return configReloadSnapshot{
 		cfg:        h.cfg.CloneForRuntime(),
 		generation: h.reloadGeneration,
@@ -503,9 +511,48 @@ func (h *Handler) authenticateManagementKey(cfg managementAuthConfig, clientIP s
 	return true, 0, ""
 }
 
+func (h *Handler) accountLimitAuthsLocked() []*coreauth.Auth {
+	if h == nil {
+		return nil
+	}
+	if h.authManager != nil {
+		return h.authManager.List()
+	}
+	if h.tokenStore != nil {
+		if auths, errList := h.tokenStore.List(context.Background()); errList == nil {
+			return auths
+		}
+	}
+	return nil
+}
+
+func rejectAccountLimitConfigChange(c *gin.Context, existing []*coreauth.Auth, oldCfg, newCfg *config.Config) bool {
+	if oldCfg == nil || newCfg == nil || !configHasAccountLimit(newCfg) {
+		return false
+	}
+	if errLimit := coreauth.CheckConfigAccountLimitChange(existing, oldCfg, newCfg); errLimit != nil {
+		c.JSON(http.StatusConflict, gin.H{"error": coreauth.AccountLimitExceededCode, "message": errLimit.Error()})
+		return true
+	}
+	return false
+}
+
+func (h *Handler) rejectAccountLimitConfigChangeLocked(c *gin.Context, newCfg *config.Config) bool {
+	if h == nil {
+		return false
+	}
+	return rejectAccountLimitConfigChange(c, h.accountLimitAuthsLocked(), h.savedCfg, newCfg)
+}
+
 // persistLocked saves the current in-memory config to disk.
 // It expects the caller to hold h.mu.
 func (h *Handler) persistLocked(c *gin.Context) bool {
+	if h.rejectAccountLimitConfigChangeLocked(c, h.cfg) {
+		if h.savedCfg != nil {
+			h.cfg = h.savedCfg.CloneForRuntime()
+		}
+		return false
+	}
 	// Preserve comments when writing
 	if err := config.SaveConfigPreserveComments(h.configFilePath, h.cfg, c.GetBool(ConfigV8ContextKey)); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to save config: %v", err)})
