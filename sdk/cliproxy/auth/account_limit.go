@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"strings"
 
+	"github.com/MoeForge/moego/json"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/codex"
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 )
@@ -400,6 +402,22 @@ func accountLimitLoginError(family string) *Error {
 	}
 }
 
+// withStoredMetadata adds the fields a plugin login keeps only in its raw storage.
+func withStoredMetadata(auth *Auth) *Auth {
+	storage, ok := auth.Storage.(interface{ RawJSON() []byte })
+	if !ok {
+		return auth
+	}
+	var stored map[string]any
+	if errUnmarshal := json.Unmarshal(storage.RawJSON(), &stored); errUnmarshal != nil || stored == nil {
+		return auth
+	}
+	merged := auth.Clone()
+	maps.Copy(stored, merged.Metadata)
+	merged.Metadata = stored
+	return merged
+}
+
 // CheckLoginAccountLimit rejects a login that would add a new account to a
 // family already at its configured limit. The same account may always re-login.
 func CheckLoginAccountLimit(existing []*Auth, cfg *internalconfig.Config, candidate *Auth) error {
@@ -415,7 +433,7 @@ func CheckLoginAccountLimit(existing []*Auth, cfg *internalconfig.Config, candid
 		return nil
 	}
 	set := familyAccountIdentitySet(existing, cfg, family)
-	if candidateKey, ok := accountIdentityKey(candidate, family, true); ok && candidateKey != "" {
+	if candidateKey, ok := accountIdentityKey(withStoredMetadata(candidate), family, true); ok && candidateKey != "" {
 		if _, exists := set[candidateKey]; exists {
 			return nil
 		}
