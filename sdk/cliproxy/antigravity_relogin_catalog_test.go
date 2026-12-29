@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
@@ -195,6 +196,8 @@ type routeSwitch struct {
 	oldEpoch uint64
 	// refuse makes the new route fail at once; otherwise its catalog never arrives.
 	refuse atomic.Bool
+	// pending receives each catalog request the new route is holding.
+	pending chan struct{}
 }
 
 // startRouteSwitch serves one account from its first route, then moves the same
@@ -204,7 +207,7 @@ func startRouteSwitch(t *testing.T, change func(*coreauth.Auth)) *routeSwitch {
 	resetAntigravityCapabilityCache()
 	t.Setenv("USE_AICODE", "")
 	t.Setenv("AICODE_ENDPOINT_URL", "")
-	r := &routeSwitch{}
+	r := &routeSwitch{pending: make(chan struct{}, 8)}
 
 	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -213,6 +216,7 @@ func startRouteSwitch(t *testing.T, change func(*coreauth.Auth)) *routeSwitch {
 	gate := make(chan struct{})
 	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		if !r.refuse.Load() {
+			r.pending <- struct{}{}
 			<-gate
 		}
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -254,9 +258,16 @@ func startRouteSwitch(t *testing.T, change func(*coreauth.Auth)) *routeSwitch {
 	return r
 }
 
+// servesAfterReload loads the login again and reports whether the old model is
+// served while the new route holds its catalog request.
 func (r *routeSwitch) servesAfterReload(t *testing.T) bool {
 	t.Helper()
 	r.svc.registerModelsForAuth(t.Context(), r.auth)
+	select {
+	case <-r.pending:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the reload did not request the catalog of the new route")
+	}
 	return registry.GetGlobalRegistry().ClientSupportsModel(r.auth.ID, reloginModel)
 }
 
@@ -301,7 +312,7 @@ func TestAntigravityReloadDoesNotReviveModelsWaitingToBeRevoked(t *testing.T) {
 	// reload decides what is served.
 	r.refuse.Store(false)
 	antigravityCapabilityMu.Lock()
-	delete(antigravityCapabilityCache, r.svc.antigravityCapabilityKey(r.auth))
+	clear(antigravityAuthFailureCache)
 	antigravityCapabilityMu.Unlock()
 	if r.servesAfterReload(t) {
 		t.Fatal("reload brought back models that were waiting to be revoked")
