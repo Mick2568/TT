@@ -87,8 +87,8 @@ func IsRefreshPreSendError(err error) bool {
 	return errors.As(err, &preSend)
 }
 
-// RefreshStorageError reports that local storage refused a write that must succeed
-// before a refresh grant may be sent, so the grant is still unused.
+// RefreshStorageError reports that local storage refused a read or write that must
+// succeed before a refresh grant may be sent, so this attempt sent nothing.
 type RefreshStorageError struct{ Cause error }
 
 func (e *RefreshStorageError) Error() string { return e.Cause.Error() }
@@ -99,7 +99,7 @@ func (e *RefreshStorageError) Unwrap() error { return e.Cause }
 // With two login partitions, neither may have been sent.
 func IsRefreshStorageError(err error) bool {
 	var storage *RefreshStorageError
-	if !errors.As(err, &storage) {
+	if !errors.As(err, &storage) || IsRefreshOutcomeUnknown(err) {
 		return false
 	}
 	var partitions *PartitionRefreshError

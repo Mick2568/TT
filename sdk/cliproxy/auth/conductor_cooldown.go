@@ -5085,7 +5085,7 @@ func isKnownSafeOAuthErrorCode(code string) bool {
 }
 
 func isManagedSafeOAuthErrorCode(provider, code string) bool {
-	if isKnownSafeOAuthErrorCode(code) || normalizedRefreshCode(code) == "credential_save_failed" {
+	if isKnownSafeOAuthErrorCode(code) {
 		return true
 	}
 	if !managedRefreshProvider(provider) {
@@ -5471,6 +5471,11 @@ func copyTrustedTOSMetadata(dst *Error, src error) {
 // without reintroducing raw upstream bodies or secrets into Message.
 func applyTypedRefreshClassification(dst *Error, src error, provider string) {
 	if dst == nil || src == nil {
+		return
+	}
+	// Only TT's own error counts; a provider may answer with the same text.
+	if IsCredentialSaveFailedError(src) {
+		dst.Code = "credential_save_failed"
 		return
 	}
 	statusCode := dst.HTTPStatus

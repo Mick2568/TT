@@ -27,8 +27,14 @@ const (
 )
 
 // ErrRefreshStateUnreadable means the rejection journal could not be read.
-// Callers must not send a refresh and must not record a rejection.
-var ErrRefreshStateUnreadable = errors.New("credential refresh state unreadable")
+// Callers must not send a refresh and must not record a rejection. It stops an
+// expired login just like a record that cannot be written.
+var ErrRefreshStateUnreadable error = &Error{
+	Code:       "credential_save_failed",
+	Message:    "credential refresh state unreadable; retrying",
+	HTTPStatus: http.StatusServiceUnavailable,
+	Retryable:  true,
+}
 
 // ErrRefreshActive means another caller is refreshing the same grant right now.
 // It is neither a rejection nor a save failure.

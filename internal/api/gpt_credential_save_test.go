@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/MoeForge/moego/ojson"
 	baseauth "github.com/router-for-me/CLIProxyAPI/v8/internal/auth"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor"
 	sdkauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/auth"
@@ -35,17 +37,26 @@ func (g *gptTokenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if r.URL.Host != "auth.openai.com" {
 		return g.next.RoundTrip(r)
 	}
+	return g.token(r)
+}
+
+func (g *gptTokenTransport) token(r *http.Request) (*http.Response, error) {
 	g.sent.Add(1)
 	if g.answer != nil {
 		return g.answer(r)
 	}
-	reply := `{"access_token":"new-access","refresh_token":"new-refresh","expires_in":3600}`
-	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(reply))}, nil
+	return tokenReply(r, http.StatusOK, `{"access_token":"new-access","refresh_token":"new-refresh","expires_in":3600}`), nil
+}
+
+func tokenReply(r *http.Request, status int, body string) *http.Response {
+	return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}
 }
 
 // gptSaveLab runs the real server, GPT executor and file store on one login
 // folder. Only the token endpoint and the model upstream are local stand-ins.
 type gptSaveLab struct {
+	provider  string
+	family    string
 	dir       string
 	server    *Server
 	manager   *auth.Manager
@@ -59,7 +70,7 @@ type gptSaveLab struct {
 func newGPTSaveLab(t *testing.T) *gptSaveLab {
 	t.Helper()
 	clearProviderHealthEnv(t)
-	lab := &gptSaveLab{dir: t.TempDir(), tokens: &gptTokenTransport{next: http.DefaultTransport}}
+	lab := &gptSaveLab{provider: "codex", family: "gpt", dir: t.TempDir(), tokens: &gptTokenTransport{next: http.DefaultTransport}}
 	previous := http.DefaultTransport
 	http.DefaultTransport = lab.tokens
 	t.Cleanup(func() { http.DefaultTransport = previous })
@@ -91,19 +102,19 @@ func newGPTSaveLab(t *testing.T) *gptSaveLab {
 func (l *gptSaveLab) addLogin(t *testing.T, name string, expiry time.Time) string {
 	t.Helper()
 	path := filepath.Join(l.dir, name)
-	raw := fmt.Sprintf(`{"type":"codex","email":%q,"account_id":%q,"access_token":%q,"refresh_token":%q,"expired":%q}`,
-		name+"@example.test", "acc-"+name, "access-"+name, "refresh-"+name, expiry.UTC().Format(time.RFC3339))
+	raw := fmt.Sprintf(`{"type":%q,"email":%q,"account_id":%q,"access_token":%q,"refresh_token":%q,"expired":%q}`,
+		l.provider, name+"@example.test", "acc-"+name, "access-"+name, "refresh-"+name, expiry.UTC().Format(time.RFC3339))
 	if errWrite := os.WriteFile(path, []byte(raw), 0o600); errWrite != nil {
 		t.Fatal(errWrite)
 	}
-	login := &auth.Auth{ID: name, FileName: name, Provider: "codex", Status: auth.StatusActive,
+	login := &auth.Auth{ID: name, FileName: name, Provider: l.provider, Status: auth.StatusActive,
 		Attributes: map[string]string{auth.AttributePath: path, auth.AttributeSource: path, "base_url": l.upstream},
-		Metadata: map[string]any{"type": "codex", "email": name + "@example.test", "account_id": "acc-" + name, "access_token": "access-" + name,
+		Metadata: map[string]any{"type": l.provider, "email": name + "@example.test", "account_id": "acc-" + name, "access_token": "access-" + name,
 			"refresh_token": "refresh-" + name, "expired": expiry.UTC().Format(time.RFC3339)}}
 	if _, errRegister := l.manager.Register(auth.WithSkipPersist(context.Background()), login); errRegister != nil {
 		t.Fatal(errRegister)
 	}
-	registry.GetGlobalRegistry().RegisterClient(name, "codex", []*registry.ModelInfo{{ID: gptSaveModel}})
+	registry.GetGlobalRegistry().RegisterClient(name, l.provider, []*registry.ModelInfo{{ID: gptSaveModel}})
 	t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(name) })
 	l.manager.RefreshSchedulerEntry(name)
 	return path
@@ -146,10 +157,29 @@ func (l *gptSaveLab) wantReplies(t *testing.T, want string) {
 
 func (l *gptSaveLab) wantHealth(t *testing.T, status int, reason string) {
 	t.Helper()
-	rec := requestProviderHealth(t, l.server, http.MethodGet, "gpt", "test-key")
+	rec := requestProviderHealth(t, l.server, http.MethodGet, l.family, "test-key")
 	if got := decodeProviderHealth(t, rec); rec.Code != status || got["reason"] != reason {
 		t.Errorf("health = %d %v, want %d %q", rec.Code, got, status, reason)
 	}
+}
+
+func (l *gptSaveLab) startAutoRefresh() {
+	l.manager.StartAutoRefresh(baseauth.WithSkipRefreshReadiness(context.Background()), 0)
+}
+
+// waitForHealth waits for the background refresh alone to reach this answer.
+func (l *gptSaveLab) waitForHealth(t *testing.T, limit time.Duration, status int, reason string) {
+	t.Helper()
+	start := time.Now()
+	for time.Since(start) < limit {
+		rec := requestProviderHealth(t, l.server, http.MethodGet, l.family, "test-key")
+		if rec.Code == status && decodeProviderHealth(t, rec)["reason"] == reason {
+			t.Logf("health became %d %q after %s", status, reason, time.Since(start).Round(100*time.Millisecond))
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	l.wantHealth(t, status, reason)
 }
 
 // A login folder that refuses writes stops an expired GPT login before anything
@@ -184,21 +214,10 @@ func TestGPTLoginRecoversByItselfAfterFolderIsWritable(t *testing.T) {
 	lab := newGPTSaveLab(t)
 	lab.addLogin(t, "expired.json", time.Now().Add(-time.Hour))
 	restore := denyFolderWrites(t, lab.dir)
-	lab.manager.StartAutoRefresh(baseauth.WithSkipRefreshReadiness(context.Background()), 0)
-	stopped := func() bool {
-		return requestProviderHealth(t, lab.server, http.MethodGet, "gpt", "test-key").Code == http.StatusServiceUnavailable
-	}
-	for deadline := time.Now().Add(20 * time.Second); !stopped() && time.Now().Before(deadline); {
-		time.Sleep(100 * time.Millisecond)
-	}
-	lab.wantHealth(t, http.StatusServiceUnavailable, "credential_save_failed")
+	lab.startAutoRefresh()
+	lab.waitForHealth(t, 20*time.Second, http.StatusServiceUnavailable, "credential_save_failed")
 	restore()
-	restored := time.Now()
-	for stopped() && time.Since(restored) < 30*time.Second {
-		time.Sleep(100 * time.Millisecond)
-	}
-	t.Logf("recovered %s after the folder became writable", time.Since(restored).Round(100*time.Millisecond))
-	lab.wantHealth(t, http.StatusOK, "")
+	lab.waitForHealth(t, 30*time.Second, http.StatusOK, "")
 	lab.wantReplies(t, "200")
 	if sent := lab.tokens.sent.Load(); sent != 1 {
 		t.Errorf("token requests = %d, want exactly 1", sent)
@@ -294,4 +313,100 @@ func TestGPTUnknownRefreshOutcomeStaysASignInProblem(t *testing.T) {
 	if sent := lab.tokens.sent.Load(); sent != 1 {
 		t.Errorf("token requests = %d, want 1", sent)
 	}
+}
+
+// A new credential that arrives but cannot be saved stops the account at once,
+// even if the old access token has time left. It is saved later, not requested again.
+func TestGPTNewCredentialWaitsUntilItCanBeSaved(t *testing.T) {
+	for _, lifetime := range []time.Duration{-time.Hour, time.Hour} {
+		t.Run(lifetime.String(), func(t *testing.T) {
+			lab := newGPTSaveLab(t)
+			path := lab.addLogin(t, "used.json", time.Now().Add(lifetime))
+			if errWrite := os.WriteFile(path+".lock", nil, 0o600); errWrite != nil {
+				t.Fatal(errWrite)
+			}
+			if errMkdir := os.Mkdir(filepath.Join(lab.dir, ".codex-refresh"), 0o700); errMkdir != nil {
+				t.Fatal(errMkdir)
+			}
+			restore := denyFolderWrites(t, lab.dir)
+			_ = lab.forceRefresh("used.json")
+			lab.wantHealth(t, http.StatusServiceUnavailable, "credential_save_failed")
+			lab.wantReplies(t, "503 credential_save_failed")
+			_ = lab.forceRefresh("used.json")
+			restore()
+			lab.waitForHealth(t, 30*time.Second, http.StatusOK, "")
+			lab.wantReplies(t, "200")
+			if key := lab.lastKey.Load(); key != "Bearer new-access" {
+				t.Errorf("served with %v, want the new credential", key)
+			}
+			if sent := lab.tokens.sent.Load(); sent != 1 {
+				t.Errorf("token requests = %d, want exactly 1", sent)
+			}
+			if raw, errRead := os.ReadFile(path); errRead != nil || ojson.GetBytes(raw, "refresh_token").String() != "new-refresh" {
+				t.Errorf("saved login = %s, %v, want the new credential", raw, errRead)
+			}
+		})
+	}
+}
+
+// One login can hold two grants. When the active one is unused and its folder
+// refuses writes, the other grant's unknown outcome must not be blamed on it.
+func TestGPTUnusedGrantIsNotBlamedForTheOtherOne(t *testing.T) {
+	lab := newGPTSaveLab(t)
+	lab.addLogin(t, "both.json", time.Now().Add(time.Hour))
+	login, _ := lab.manager.GetByID("both.json")
+	login.Metadata["siwc"] = map[string]any{"access_token": "siwc-access", "refresh_token": "siwc-refresh", "client_id": "siwc-client",
+		"expired": time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)}
+	if _, errUpdate := lab.manager.Update(context.Background(), login); errUpdate != nil {
+		t.Fatal(errUpdate)
+	}
+	var outer atomic.Int32
+	lab.tokens.answer = func(r *http.Request) (*http.Response, error) {
+		if body, _ := io.ReadAll(r.Body); strings.Contains(string(body), "siwc-refresh") {
+			return tokenReply(r, http.StatusInternalServerError, "boom"), nil
+		}
+		lifetime := 3600
+		if outer.Add(1) == 1 {
+			lifetime = 1
+		}
+		return tokenReply(r, http.StatusOK, fmt.Sprintf(`{"access_token":"new-access-%d","refresh_token":"new-refresh-%d","expires_in":%d}`, outer.Load(), outer.Load(), lifetime)), nil
+	}
+	_ = lab.forceRefresh("both.json")
+	time.Sleep(1100 * time.Millisecond)
+	restoreClaims := denyFolderWrites(t, filepath.Join(lab.dir, ".codex-refresh"))
+	_ = lab.forceRefresh("both.json")
+	lab.wantHealth(t, http.StatusServiceUnavailable, "credential_save_failed")
+	lab.wantReplies(t, "503 credential_save_failed")
+	restoreClaims()
+	if login, _ := lab.manager.GetByID("both.json"); time.Until(login.NextRefreshAfter) > 30*time.Second {
+		t.Errorf("next attempt at %v, want within 30 seconds", login.NextRefreshAfter)
+	}
+	_ = lab.forceRefresh("both.json")
+	lab.wantHealth(t, http.StatusOK, "")
+	if sent := outer.Load(); sent != 2 {
+		t.Errorf("outer grant requests = %d, want 2", sent)
+	}
+	if login, _ := lab.manager.GetByID("both.json"); login.RejectedSIWCRefreshToken != "siwc-refresh" || login.RejectedRefreshToken != "" {
+		t.Errorf("rejected grants = %q / %q, want only the other one", login.RejectedRefreshToken, login.RejectedSIWCRefreshToken)
+	}
+}
+
+// A grant whose earlier outcome is unknown stays a sign-in problem.
+func TestGPTLegacyUnknownOutcomeIsNotASaveFailure(t *testing.T) {
+	lab := newGPTSaveLab(t)
+	lab.addLogin(t, "legacy.json", time.Now().Add(-time.Hour))
+	login, _ := lab.manager.GetByID("legacy.json")
+	login.Metadata["codex_refresh_outcomes"] = map[string]any{"outer": map[string]any{"stage": "response-read",
+		"grant_sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(codex.ClientID+"\x00refresh-legacy.json")))}}
+	if _, errUpdate := lab.manager.Update(context.Background(), login); errUpdate != nil {
+		t.Fatal(errUpdate)
+	}
+	if errMkdir := os.Mkdir(filepath.Join(lab.dir, ".codex-refresh"), 0o700); errMkdir != nil {
+		t.Fatal(errMkdir)
+	}
+	denyFolderWrites(t, filepath.Join(lab.dir, ".codex-refresh"))
+	if errRefresh := lab.forceRefresh("legacy.json"); !codex.IsRefreshOutcomeUnknown(errRefresh) {
+		t.Errorf("refresh = %v, want an unknown outcome", errRefresh)
+	}
+	lab.wantHealth(t, http.StatusServiceUnavailable, "login_required")
 }

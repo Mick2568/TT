@@ -2753,7 +2753,7 @@ func applyExpiredAccessRefreshError(current *Auth, sanitized *Error, unauthorize
 }
 
 // credentialSaveRetryInterval lets a stopped login resume within 30 seconds of
-// its folder becoming writable.
+// its folder becoming usable.
 const credentialSaveRetryInterval = 15 * time.Second
 
 // refreshFailureDelay retries soon when only local storage stops the refresh and

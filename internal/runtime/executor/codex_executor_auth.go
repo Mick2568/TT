@@ -145,7 +145,7 @@ func resolveCodexAuthDiskPath(cfg *config.Config, auth *cliproxyauth.Auth) (stri
 			if os.IsNotExist(errStat) {
 				continue
 			}
-			return "", fmt.Errorf("codex executor: stat credential file %s: %w", candidate, errStat)
+			return "", &codexauth.RefreshStorageError{Cause: fmt.Errorf("codex executor: stat credential file %s: %w", candidate, errStat)}
 		}
 		if !info.IsDir() {
 			canonical, errCanonical := filepath.EvalSymlinks(candidate)
@@ -174,7 +174,7 @@ func (e *CodexExecutor) Refresh(ctx context.Context, auth *cliproxyauth.Auth) (*
 
 	diskPath, errPath := resolveCodexAuthDiskPath(cfg, auth)
 	if errPath != nil {
-		return nil, errPath
+		return nil, codexRefreshStorageFailure(auth, errPath)
 	}
 	if diskPath != "" {
 		var outAuth *cliproxyauth.Auth
@@ -190,15 +190,15 @@ func (e *CodexExecutor) Refresh(ctx context.Context, auth *cliproxyauth.Auth) (*
 }
 
 // codexRefreshStorageFailure reports a refresh that local storage stopped before
-// it was sent. A login that already needs a new sign-in keeps that reason.
+// it was sent. A login with no usable grant left keeps asking for a new sign-in.
 func codexRefreshStorageFailure(auth *cliproxyauth.Auth, err error) error {
 	if !codexauth.IsRefreshStorageError(err) {
 		return err
 	}
-	if auth.RequiresSignIn && auth.RefreshError != nil {
+	if auth.AllRefreshGrantsRejected() && auth.RefreshError != nil {
 		return auth.RefreshError
 	}
-	log.Warnf("codex executor: refresh of %s not sent, login storage is not writable: %v", auth.ID, err)
+	log.Warnf("codex executor: refresh of %s not sent, login storage is not usable: %v", auth.ID, err)
 	return cliproxyauth.CredentialSaveFailedError()
 }
 
@@ -223,8 +223,10 @@ func (e *CodexExecutor) refreshLocked(ctx context.Context, auth *cliproxyauth.Au
 	var diskBaseline map[string]any
 	if diskPath != "" {
 		existingBytes, errRead := os.ReadFile(diskPath)
-		if errRead != nil {
+		if os.IsNotExist(errRead) {
 			return nil, fmt.Errorf("codex executor: read credential file %s: %w", diskPath, errRead)
+		} else if errRead != nil {
+			return nil, &codexauth.RefreshStorageError{Cause: fmt.Errorf("codex executor: read credential file %s: %w", diskPath, errRead)}
 		}
 		var diskMap map[string]any
 		if errUnmarshal := json.Unmarshal(existingBytes, &diskMap); errUnmarshal != nil || len(diskMap) == 0 {
@@ -449,7 +451,11 @@ func (e *CodexExecutor) refreshLocked(ctx context.Context, auth *cliproxyauth.Au
 		}
 		mergedDisk := patch.Apply(latestDisk)
 		if errWrite := codexauth.WriteJSONFileAtomic(diskPath, mergedDisk); errWrite != nil {
-			return auth, fmt.Errorf("codex executor: persist refreshed credentials to %s: %w", diskPath, errWrite)
+			if os.IsNotExist(errWrite) {
+				return auth, fmt.Errorf("codex executor: persist refreshed credentials to %s: %w", diskPath, errWrite)
+			}
+			// The manager saves the result again, and stops the login until that works.
+			log.Warnf("codex executor: refreshed credentials of %s not saved yet: %v", auth.ID, errWrite)
 		}
 		auth.Metadata = mergedDisk
 	}

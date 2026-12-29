@@ -30,6 +30,8 @@ func TestRefreshStorageErrorOnlyMeansAnUnwritableFolder(t *testing.T) {
 		"nothing written":             {&RefreshPreSendError{Stage: "write-zero", Cause: io.EOF}, false},
 		"claim released":              {&RefreshPreSendError{Stage: "claim-released"}, false},
 		"unknown outcome":             {unknown, false},
+		"legacy unknown outcome":      {&RefreshOutcomeUnknownError{Stage: "legacy-claim", Cause: storage}, false},
+		"unsent but claim kept":       {errors.Join(storage, unknown), false},
 		"none":                        {nil, false},
 	} {
 		if got := IsRefreshStorageError(tc.err); got != tc.want {
