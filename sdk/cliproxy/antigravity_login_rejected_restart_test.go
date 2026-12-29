@@ -35,6 +35,7 @@ type fakeAuthUpstream struct {
 	catalogModels   []string
 	catalogStatus   int
 	catalogCalls    int
+	catalogGate     chan struct{} // when set, catalog replies wait until it closes
 	generationCalls int
 	inferenceAuth   []string
 }
@@ -58,6 +59,8 @@ func (f *fakeAuthUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.serveAntigravityGeneration(w, r, false)
 	case "/v1internal:streamGenerateContent":
 		f.serveAntigravityGeneration(w, r, true)
+	case "/v1internal:countTokens":
+		writeTestJSON(w, http.StatusOK, `{"totalTokens":1}`)
 	default:
 		writeTestJSON(w, http.StatusNotFound, `{"error":"not found"}`)
 	}
@@ -74,6 +77,12 @@ func (f *fakeAuthUpstream) serveToken(w http.ResponseWriter) {
 func (f *fakeAuthUpstream) serveAntigravityCatalog(w http.ResponseWriter) {
 	f.mu.Lock()
 	f.catalogCalls++
+	gate := f.catalogGate
+	f.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
+	f.mu.Lock()
 	status := f.catalogStatus
 	models := append([]string(nil), f.catalogModels...)
 	f.mu.Unlock()
@@ -274,6 +283,8 @@ func (h *realServiceHarness) stop() {
 				h.t.Errorf("timed out waiting for service.Run to stop")
 			}
 		}
+		// Catalog persistence outlives Run and still writes to the temporary login directory.
+		h.svc.WaitAntigravityProbes()
 		for _, id := range h.authIDs {
 			registry.GetGlobalRegistry().UnregisterClient(id)
 		}

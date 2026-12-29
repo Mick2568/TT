@@ -131,20 +131,10 @@ func (s *Service) registerModelsForAuthWithConfigAndCache(ctx context.Context, c
 	case "aistudio":
 		models = registry.GetAIStudioModels()
 	case "antigravity":
-		if !(cfg != nil && cfg.Home.Enabled) {
-			expectedRegEpoch := GlobalModelRegistry().ClientRegistrationEpoch(a.ID)
-			expectedKey := s.antigravityCapabilityKey(a)
-			hints := s.cachedAntigravityHints(a)
-			if hints.ModelIDs != nil {
-				// Publish known catalogs through the same fenced, state-preserving
-				// path as refreshes. An expired catalog remains usable while HTTP
-				// is pending, including its quota and suspension projections.
-				s.applyAntigravityModelHints(ctx, a, provider, hints, expectedKey, a.RegistrationEpoch, expectedRegEpoch)
-				s.asyncProbeAntigravityCapabilities(ctx, a, provider)
-				return true
-			}
-		} else {
+		if cfg != nil && cfg.Home.Enabled {
 			models = registry.GetAntigravityModels()
+		} else if handled, publishedCatalog := s.registerKnownAntigravityCatalog(ctx, cfg, a, fence, provider); handled {
+			return publishedCatalog
 		}
 	case "claude":
 		models = registry.GetClaudeModels()
@@ -357,6 +347,32 @@ func (s *Service) registerModelsForAuthWithConfigAndCache(ctx context.Context, c
 		s.asyncProbeAntigravityCapabilities(ctx, a, key)
 	}
 	return published
+}
+
+// registerKnownAntigravityCatalog publishes what is already known about the
+// account's catalog and queues a refresh. It reports handled=false when nothing
+// is known, and published=false when the fence rejected the publication.
+func (s *Service) registerKnownAntigravityCatalog(ctx context.Context, cfg *config.Config, a *coreauth.Auth, fence modelRegistrationFence, provider string) (handled, published bool) {
+	expectedRegEpoch := GlobalModelRegistry().ClientRegistrationEpoch(a.ID)
+	expectedKey := s.antigravityCapabilityKey(a)
+	hints := s.cachedAntigravityHints(a)
+	published = true
+	if hints.ModelIDs != nil {
+		// Publish known catalogs through the same fenced, state-preserving
+		// path as refreshes. An expired catalog remains usable while HTTP
+		// is pending, including its quota and suspension projections.
+		s.applyAntigravityModelHints(ctx, a, provider, hints, expectedKey, a.RegistrationEpoch, expectedRegEpoch)
+	} else if previous := s.previousAntigravityHints(a); previous.ModelIDs != nil && !hints.strictAICodeDenial {
+		// The same account signed in again or changed its route. Keep serving
+		// its last catalog under the current settings until the refresh
+		// replaces it, or withdraws it when no catalog can be fetched.
+		models, candidates := s.antigravityModelsAndCandidatesForHintsWithConfig(a, previous, cfg)
+		published = s.registerResolvedModelsWithCandidatesForAuthFenced(a, fence, provider, models, candidates)
+	} else {
+		return false, true
+	}
+	s.asyncProbeAntigravityCapabilities(ctx, a, provider)
+	return true, published
 }
 
 // refreshModelRegistrationForAuth re-applies the latest model registration for
