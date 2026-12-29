@@ -48,6 +48,8 @@ type OAuthError struct {
 	Code        string
 	Description string
 	Message     string
+	// Local marks failures detected before any token request is sent.
+	Local bool
 }
 
 // Error implements the error interface.
@@ -78,6 +80,17 @@ func (e *OAuthError) ErrorCode() string {
 		return ""
 	}
 	return e.Code
+}
+
+// IsLocalRefreshError reports whether the failure occurred before sending.
+func (e *OAuthError) IsLocalRefreshError() bool {
+	return e != nil && e.Local
+}
+
+// IsAccountOnHold reports whether Google attributed the rejection to an
+// account hold rather than an invalid login.
+func (e *OAuthError) IsAccountOnHold() bool {
+	return e != nil && strings.EqualFold(strings.TrimSpace(e.Description), "account_on_hold")
 }
 
 // GoogleUltraAuth implements Google AI Ultra OAuth authorization, token exchange, DPoP refresh, and revocation.
@@ -251,6 +264,7 @@ func (a *GoogleUltraAuth) RefreshTokens(ctx context.Context, refreshToken string
 			HTTPStatus: http.StatusUnauthorized,
 			Code:       "invalid_grant",
 			Message:    "google-ultra: missing refresh token (invalid_grant)",
+			Local:      true,
 		}
 	}
 	if dpopCfg == nil || dpopCfg.JWK == nil {
@@ -258,6 +272,7 @@ func (a *GoogleUltraAuth) RefreshTokens(ctx context.Context, refreshToken string
 			HTTPStatus: http.StatusUnauthorized,
 			Code:       "invalid_grant",
 			Message:    "google-ultra: credential is not bound to a DPoP device key; sign in again (invalid_grant)",
+			Local:      true,
 		}
 	}
 
@@ -267,6 +282,7 @@ func (a *GoogleUltraAuth) RefreshTokens(ctx context.Context, refreshToken string
 			HTTPStatus: http.StatusUnauthorized,
 			Code:       "invalid_grant",
 			Message:    fmt.Sprintf("google-ultra: invalid DPoP device key; sign in again (invalid_grant): %v", errParse),
+			Local:      true,
 		}
 	}
 

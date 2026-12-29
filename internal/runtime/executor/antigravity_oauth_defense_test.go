@@ -33,7 +33,7 @@ func TestAntigravityTokenExchangeExplicitTerminalAndRetryHint(t *testing.T) {
 	}
 }
 
-func TestAntigravityRejectedGrantBlocksAutomaticRefreshButAllowsExplicitRefresh(t *testing.T) {
+func TestAntigravityRejectedGrantBlocksAutomaticAndExplicitRefresh(t *testing.T) {
 	calls := 0
 	rt := roundTripperFunc(func(*http.Request) (*http.Response, error) {
 		calls++
@@ -45,8 +45,8 @@ func TestAntigravityRejectedGrantBlocksAutomaticRefreshButAllowsExplicitRefresh(
 	if _, err := e.refreshTokenWithOptions(ctx, auth, ctx, false); err == nil || calls != 0 {
 		t.Fatal("automatic refresh used a previously rejected grant")
 	}
-	if _, err := e.refreshTokenWithOptions(cliproxyauth.WithForceRefresh(ctx), auth, ctx, false); err != nil || calls != 1 {
-		t.Fatalf("explicit refresh did not reach the provider once: %v", err)
+	if _, err := e.refreshTokenWithOptions(cliproxyauth.WithForceRefresh(ctx), auth, ctx, false); err == nil || calls != 0 {
+		t.Fatalf("explicit refresh bypassed rejected grant: calls=%d err=%v", calls, err)
 	}
 }
 

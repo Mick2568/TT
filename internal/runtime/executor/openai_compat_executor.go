@@ -1440,6 +1440,7 @@ type statusErr struct {
 	unclassifiedUnauthorized     bool
 	terminalUnauthorized         bool
 	invalidGrant                 bool
+	accountOnHold                bool
 	streamTruncated              bool
 	transientRateLimit           bool
 	transientTransport           bool
@@ -1485,6 +1486,7 @@ func (e statusErr) IsTransientRateLimit() bool { return e.transientRateLimit }
 // reason=TOS_VIOLATION. The conductor must deactivate the credential rather
 // than cool it, so sibling credentials are not hammered during a sweep.
 func (e statusErr) IsTerminalTOSViolation() bool { return e.tosViolation }
+func (e statusErr) IsAccountOnHold() bool        { return e.accountOnHold }
 
 // IsAntigravityTOSPoolPaused marks the local protective 503 error returned
 // while the Antigravity pool is paused after a TOS_VIOLATION.

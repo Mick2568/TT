@@ -289,7 +289,7 @@ func TestRefreshAuthForRequest_ClaudeExpiredRefreshToken_RequiresSignIn(t *testi
 	}
 }
 
-func TestRefreshAuthForRequest_ClaudeGenericInvalidGrant_StillRetries(t *testing.T) {
+func TestRefreshAuthForRequest_ClaudeGenericInvalidGrant_RequiresSignIn(t *testing.T) {
 	ctx := context.Background()
 	manager := NewManager(nil, &RoundRobinSelector{}, nil)
 	executor := &mockOAuthErrorExecutor{
@@ -315,23 +315,29 @@ func TestRefreshAuthForRequest_ClaudeGenericInvalidGrant_StillRetries(t *testing
 		t.Fatalf("Register error: %v", err)
 	}
 
-	t0 := time.Now()
 	_, _ = manager.refreshAuthForRequest(ctx, auth.ID, "")
 	manager.mu.RLock()
 	current := manager.auths[auth.ID].Clone()
 	manager.mu.RUnlock()
 
-	if current.RequiresSignIn {
-		t.Fatal("RequiresSignIn = true, want false for generic Claude invalid_grant")
+	if !current.RequiresSignIn {
+		t.Fatal("RequiresSignIn = false, want true for generic Claude invalid_grant")
 	}
-	if current.StatusMessage != "invalid grant (retrying)" {
-		t.Fatalf("StatusMessage = %q, want %q", current.StatusMessage, "invalid grant (retrying)")
+	if current.RejectedRefreshToken != "refresh-1" {
+		t.Fatalf("RejectedRefreshToken = %q, want refresh-1", current.RejectedRefreshToken)
 	}
-	if current.RefreshFailures != 1 {
-		t.Fatalf("RefreshFailures = %d, want 1", current.RefreshFailures)
+	if current.StatusMessage != "unauthorized (refresh token invalid)" {
+		t.Fatalf("StatusMessage = %q, want %q", current.StatusMessage, "unauthorized (refresh token invalid)")
 	}
-	if diff := current.NextRefreshAfter.Sub(t0); diff < 50*time.Second || diff > 70*time.Second {
-		t.Fatalf("NextRefreshAfter backoff = %v, want ~1m", diff)
+	if current.RefreshError == nil || current.RefreshError.Code != "invalid_grant" || current.RefreshError.Retryable {
+		t.Fatalf("RefreshError = %+v, want non-retryable invalid_grant", current.RefreshError)
+	}
+	if !current.NextRefreshAfter.IsZero() {
+		t.Fatalf("NextRefreshAfter = %v, want zero (no retry)", current.NextRefreshAfter)
+	}
+	_, _ = manager.refreshAuthForRequest(ctx, auth.ID, "")
+	if got := executor.refreshCalls.Load(); got != 1 {
+		t.Fatalf("executor.Refresh called %d times, want 1", got)
 	}
 }
 

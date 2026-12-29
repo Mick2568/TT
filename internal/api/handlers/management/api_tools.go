@@ -17,6 +17,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/clienterror"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor"
+	sdkAuth "github.com/router-for-me/CLIProxyAPI/v8/sdk/auth"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/proxyutil"
 	log "github.com/sirupsen/logrus"
@@ -610,59 +611,22 @@ func (h *Handler) refreshAntigravityOAuthAccessTokenWithOptions(ctx context.Cont
 	}
 
 	tokenURL := strings.TrimSpace(antigravityOAuthTokenURL)
-	if tokenURL == "" {
-		tokenURL = "https://oauth2.googleapis.com/token"
-	}
-	clientID, clientSecret := antigravity.ClientID, antigravity.ClientSecret
-	if allowUnified {
-		clientID, clientSecret = antigravity.OAuthClientCredentials(metadata)
-	}
-	form := url.Values{}
-	form.Set("client_id", clientID)
-	form.Set("client_secret", clientSecret)
-	form.Set("grant_type", "refresh_token")
-	form.Set("refresh_token", refreshToken)
-
-	req, errReq := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
-	if errReq != nil {
-		return "", errReq
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	base := auth.Clone()
 	httpClient := &http.Client{
 		Timeout:   defaultAPICallTimeout,
 		Transport: h.apiCallTransport(auth, requestProxyURL),
 	}
-	resp, errDo := httpClient.Do(req)
-	if errDo != nil {
-		return "", errDo
+	base := auth.Clone()
+	grant, errGrant := sdkAuth.ExchangeAntigravityGrantForAuth(ctx, httpClient, auth, refreshToken, sdkAuth.AntigravityExchangeOptions{
+		Metadata:     metadata,
+		TokenURL:     tokenURL,
+		LegacyClient: !allowUnified,
+		Now:          time.Now,
+	})
+	if errGrant != nil {
+		return "", errGrant
 	}
-	defer func() {
-		if errClose := resp.Body.Close(); errClose != nil {
-			log.Errorf("response body close error: %v", errClose)
-		}
-	}()
-
-	bodyBytes, errRead := io.ReadAll(resp.Body)
-	if errRead != nil {
-		return "", errRead
-	}
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return "", fmt.Errorf("antigravity oauth token refresh failed: status %d: %s", resp.StatusCode, strings.TrimSpace(string(bodyBytes)))
-	}
-
-	var tokenResp struct {
-		AccessToken  string `json:"access_token"`
-		RefreshToken string `json:"refresh_token"`
-		ExpiresIn    int64  `json:"expires_in"`
-		TokenType    string `json:"token_type"`
-	}
-	if errUnmarshal := json.Unmarshal(bodyBytes, &tokenResp); errUnmarshal != nil {
-		return "", errUnmarshal
-	}
-
-	if strings.TrimSpace(tokenResp.AccessToken) == "" {
+	accessToken := strings.TrimSpace(grant.AccessToken)
+	if accessToken == "" {
 		return "", fmt.Errorf("antigravity oauth token refresh returned empty access_token")
 	}
 
@@ -671,14 +635,14 @@ func (h *Handler) refreshAntigravityOAuthAccessTokenWithOptions(ctx context.Cont
 		updated.Metadata = make(map[string]any)
 	}
 	now := time.Now()
-	updated.Metadata["access_token"] = strings.TrimSpace(tokenResp.AccessToken)
-	if strings.TrimSpace(tokenResp.RefreshToken) != "" {
-		updated.Metadata["refresh_token"] = strings.TrimSpace(tokenResp.RefreshToken)
+	updated.Metadata["access_token"] = accessToken
+	if strings.TrimSpace(grant.RefreshToken) != "" {
+		updated.Metadata["refresh_token"] = strings.TrimSpace(grant.RefreshToken)
 	}
-	if tokenResp.ExpiresIn > 0 {
-		updated.Metadata["expires_in"] = tokenResp.ExpiresIn
+	if grant.ExpiresIn > 0 {
+		updated.Metadata["expires_in"] = grant.ExpiresIn
 		updated.Metadata["timestamp"] = now.UnixMilli()
-		updated.Metadata["expired"] = now.Add(time.Duration(tokenResp.ExpiresIn) * time.Second).Format(time.RFC3339)
+		updated.Metadata["expired"] = now.Add(time.Duration(grant.ExpiresIn) * time.Second).Format(time.RFC3339)
 	}
 	updated.Metadata["type"] = "antigravity"
 
@@ -697,7 +661,7 @@ func (h *Handler) refreshAntigravityOAuthAccessTokenWithOptions(ctx context.Cont
 		}
 	}
 
-	return strings.TrimSpace(tokenResp.AccessToken), nil
+	return accessToken, nil
 }
 
 func metaTokenFromAuth(auth *coreauth.Auth) string {

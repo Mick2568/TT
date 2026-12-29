@@ -2841,6 +2841,31 @@ func rejectsAccessToken(result Result) bool {
 	return !result.Success && (result.Error == nil || (result.Error.Code != ErrorCodeForceCooldown && result.Error.Code != ErrorCodeAlternateTokenUnauthorized && result.Error.Code != ErrorCodeTerminalUnauthorized && result.Error.Code != antigravityTerminalOAuthGrantCode)) && !shouldSkipCredentialCooldown(result.Error) && (statusCodeFromResult(result.Error) == http.StatusUnauthorized || isUnauthorizedError(result.Error))
 }
 
+func applyManagedRefreshRejectionResult(auth *Auth, result Result, now time.Time, effect *credentialResultEffect) {
+	if auth == nil || result.Success || result.Error == nil || !managedRefreshProvider(auth.Provider) || !authHasRefreshCredential(auth) {
+		return
+	}
+	code := normalizedRefreshCode(result.Error.Code)
+	isApplication := applicationRejectionCodes[code]
+	isTerminalGrant := result.Error.Code == antigravityTerminalOAuthGrantCode &&
+		strings.EqualFold(strings.TrimSpace(auth.Provider), "antigravity")
+	if !isApplication && !isTerminalGrant {
+		return
+	}
+	if isTerminalGrant {
+		effect.terminalAntigravityGrant = true
+	}
+	auth.RequiresSignIn = true
+	auth.RenewalVerified = false
+	auth.LastRenewalVerifiedAt = time.Time{}
+	auth.RefreshError = cloneError(result.Error)
+	auth.NextRefreshAfter = time.Time{}
+	recordRejectedRefreshTokens(auth, result.Error)
+	if auth.RenewalEventAt.IsZero() {
+		auth.RenewalEventAt = now
+	}
+}
+
 func applyCredentialResult(ctx context.Context, auth *Auth, result Result, modelKey string, now time.Time, responseHeaders http.Header, policy CredentialResultPolicy, rejectsToken bool, currentSeq func() uint64) credentialResultEffect {
 	var effect credentialResultEffect
 	result.Model = modelKey
@@ -3615,19 +3640,7 @@ func applyCredentialResult(ctx context.Context, auth *Auth, result Result, model
 		}
 	}
 
-	if !result.Success && result.Error != nil && result.Error.Code == antigravityTerminalOAuthGrantCode &&
-		strings.EqualFold(strings.TrimSpace(auth.Provider), "antigravity") && authHasRefreshCredential(auth) {
-		effect.terminalAntigravityGrant = true
-		auth.RequiresSignIn = true
-		auth.RenewalVerified = false
-		auth.LastRenewalVerifiedAt = time.Time{}
-		auth.RefreshError = cloneError(result.Error)
-		auth.NextRefreshAfter = time.Time{}
-		recordRejectedRefreshTokens(auth, result.Error)
-		if auth.RenewalEventAt.IsZero() {
-			auth.RenewalEventAt = now
-		}
-	}
+	applyManagedRefreshRejectionResult(auth, result, now, &effect)
 
 	if rejectsToken {
 		tokenToReject := result.AccessToken
@@ -4588,6 +4601,13 @@ func resultErrorFromError(err error) *Error {
 		return nil
 	}
 	if terminal, ok := errors.AsType[antigravity.TerminalOAuthGrantError](err); ok {
+		if code := normalizedRefreshCode(string(terminal)); applicationRejectionCodes[code] {
+			status := statusCodeFromError(err)
+			if status == 0 {
+				status = http.StatusUnauthorized
+			}
+			return &Error{Code: code, Message: terminal.Error(), HTTPStatus: status}
+		}
 		return &Error{Code: antigravityTerminalOAuthGrantCode, Message: terminal.Error(), HTTPStatus: http.StatusUnauthorized}
 	}
 	if _, rejected := errors.AsType[antigravityTargetRejectedError](err); rejected {
@@ -4943,7 +4963,7 @@ func HasUnauthorizedAuthFailure(auth *Auth) bool {
 // so a refused Codex refresh only qualifies through its own terminal state.
 func isLoginRejected(auth *Auth, now time.Time) bool {
 	if hasUnauthorizedAuthFailure(auth) {
-		return auth.RefreshError == nil || isRefusedRefresh(auth.RefreshError)
+		return auth.RefreshError == nil || isRefusedRefreshFor(auth.Provider, auth.RefreshError)
 	}
 	if auth == nil || auth.Disabled || auth.Status == StatusDisabled {
 		return false
@@ -4952,7 +4972,7 @@ func isLoginRejected(auth *Auth, now time.Time) bool {
 	if rejected && auth.RefreshError == nil && auth.reissuedAccessToken == authAccessToken(auth) {
 		return statusCodeFromResult(auth.LastError) == http.StatusUnauthorized
 	}
-	return !strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") && isRefusedRefresh(auth.RefreshError) &&
+	return !strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") && isRefusedRefreshFor(auth.Provider, auth.RefreshError) &&
 		(rejected || !auth.HasValidAccessToken(now))
 }
 
@@ -4979,6 +4999,31 @@ func isRefusedRefresh(err *Error) bool {
 	default:
 		return !strings.Contains(err.Message, "invalid_client") && !strings.Contains(err.Message, "unauthorized_client")
 	}
+}
+
+func isRefusedRefreshFor(provider string, err *Error) bool {
+	if !managedRefreshProvider(provider) {
+		return isRefusedRefresh(err)
+	}
+	if err == nil || err.Retryable {
+		return false
+	}
+	status := statusCodeFromResult(err)
+	code := normalizedRefreshCode(err.Code)
+	if status == http.StatusForbidden {
+		return isLoginRejectionCode(code)
+	}
+	if status != http.StatusBadRequest && status != http.StatusUnauthorized {
+		return false
+	}
+	if code == antigravityTerminalOAuthGrantCode {
+		kind, _ := ClassifyRefreshRejection(provider, err)
+		return kind == RefreshRejectionCredential
+	}
+	if applicationRejectionCodes[code] || nonRejectionRefreshCodes[code] {
+		return false
+	}
+	return isLoginRejectionCode(code)
 }
 
 func hasDisabledInvalidGrantFailure(auth *Auth) bool {
@@ -5033,6 +5078,21 @@ func isKnownSafeOAuthErrorCode(code string) bool {
 		"service_unavailable",
 		"bad_gateway",
 		"model_not_found":
+		return true
+	default:
+		return false
+	}
+}
+
+func isManagedSafeOAuthErrorCode(provider, code string) bool {
+	if isKnownSafeOAuthErrorCode(code) {
+		return true
+	}
+	if !managedRefreshProvider(provider) {
+		return false
+	}
+	switch normalizedRefreshCode(code) {
+	case "refresh_token_revoked", "invalid_rapt", "unauthorized_client":
 		return true
 	default:
 		return false
@@ -5197,12 +5257,23 @@ func isTerminalRefreshError(auth *Auth, err error) bool {
 		return isTerminalRefreshError(auth, partErr.OuterRefreshError()) ||
 			isTerminalRefreshError(auth, partErr.SIWCRefreshError())
 	}
+	if auth != nil && managedRefreshProvider(auth.Provider) {
+		kind, _ := ClassifyRefreshRejection(auth.Provider, err)
+		if kind == RefreshRejectionCredential || kind == RefreshRejectionApplication {
+			return true
+		}
+	}
 	if auth != nil && strings.EqualFold(strings.TrimSpace(auth.Provider), "antigravity") {
 		_, terminal := errors.AsType[antigravity.TerminalOAuthGrantError](err)
 		return terminal || statusCodeFromError(err) == http.StatusUnauthorized
 	}
 	if isClaudeAccountOnHoldRefreshError(auth, err) {
 		return true
+	}
+	if auth != nil && managedRefreshProvider(auth.Provider) {
+		if _, structured := structuredRefreshCodeFor(auth.Provider, err); structured {
+			return isUnauthorizedRefreshError(err)
+		}
 	}
 	var authErr *Error
 	if errors.As(err, &authErr) && authErr != nil && isTerminalRefreshGrantMessage(authErr.Code) {
@@ -5217,16 +5288,30 @@ func isTerminalRefreshError(auth *Auth, err error) bool {
 	return false
 }
 
-func terminalRefreshErrorCode(message string, statusCode int) string {
+func terminalRefreshErrorCode(provider, message string, statusCode int) string {
 	lower := strings.ToLower(message)
-	for _, code := range []string{
+	codes := []string{
 		"refresh_outcome_unknown",
 		"refresh_token_reused",
 		"refresh_token_expired",
 		"refresh_token_invalidated",
 		"token_revoked",
 		"invalid_client",
-	} {
+	}
+	if managedRefreshProvider(provider) {
+		codes = []string{
+			"refresh_outcome_unknown",
+			"refresh_token_reused",
+			"refresh_token_expired",
+			"refresh_token_invalidated",
+			"refresh_token_revoked",
+			"token_revoked",
+			"invalid_rapt",
+			"invalid_client",
+			"unauthorized_client",
+		}
+	}
+	for _, code := range codes {
 		if strings.Contains(lower, code) {
 			return code
 		}
@@ -5260,26 +5345,39 @@ func sanitizeRenewalError(auth *Auth, err error) *Error {
 			err = siwcErr
 		}
 	}
+	provider := ""
+	if auth != nil {
+		provider = auth.Provider
+	}
 	raw := err.Error()
 	accountOnHold := isClaudeAccountOnHoldRefreshError(auth, err)
 	statusCode := statusCodeFromError(err)
 	if statusCode == 0 {
 		if isUnauthorizedRefreshError(err) {
 			statusCode = http.StatusUnauthorized
-		} else if accountOnHold || isInvalidGrantRefreshError(err) || isTerminalRefreshGrantMessage(raw) {
+		} else if accountOnHold || isManagedInvalidGrantRefreshError(provider, err) || isTerminalRefreshGrantMessage(raw) {
 			statusCode = http.StatusBadRequest
 		}
 	}
 	terminal := isTerminalRefreshError(auth, err)
-	code := terminalRefreshErrorCode(raw, statusCode)
+	code := terminalRefreshErrorCode(provider, raw, statusCode)
+	if kind, _ := ClassifyRefreshRejection(provider, err); kind == RefreshRejectionNone && managedRefreshProvider(provider) {
+		structured, ok := structuredRefreshCodeFor(provider, err)
+		if structured = normalizedRefreshCode(structured); ok && isManagedSafeOAuthErrorCode(provider, structured) {
+			code = structured
+		} else if ok {
+			code = "refresh_failed"
+		}
+	}
 	var existingAuthErr *Error
-	if errors.As(err, &existingAuthErr) && existingAuthErr != nil && isKnownSafeOAuthErrorCode(existingAuthErr.Code) {
+	if errors.As(err, &existingAuthErr) && existingAuthErr != nil && isManagedSafeOAuthErrorCode(provider, existingAuthErr.Code) {
 		code = strings.ToLower(strings.TrimSpace(existingAuthErr.Code))
 	}
 	if accountOnHold {
 		code = claudeAccountOnHoldCode
 	}
-	if _, ok := errors.AsType[antigravity.TerminalOAuthGrantError](err); ok {
+	if terminal, ok := errors.AsType[antigravity.TerminalOAuthGrantError](err); ok &&
+		!(managedRefreshProvider(provider) && applicationRejectionCodes[normalizedRefreshCode(string(terminal))]) {
 		code = antigravityTerminalOAuthGrantCode
 	}
 	sanitized := &Error{
@@ -5288,11 +5386,15 @@ func sanitizeRenewalError(auth *Auth, err error) *Error {
 		HTTPStatus: statusCode,
 		Retryable:  !terminal,
 	}
-	applyTypedRefreshClassification(sanitized, err)
+	applyTypedRefreshClassification(sanitized, err, provider)
 	return sanitized
 }
 
 func refreshErrorFromError(err error) *Error {
+	return refreshErrorFromErrorForProvider("", err)
+}
+
+func refreshErrorFromErrorForProvider(provider string, err error) *Error {
 	if err == nil {
 		return nil
 	}
@@ -5305,7 +5407,7 @@ func refreshErrorFromError(err error) *Error {
 		authErr.Code = "unauthorized"
 		authErr.Retryable = false
 	}
-	applyTypedRefreshClassification(authErr, err)
+	applyTypedRefreshClassification(authErr, err, provider)
 	return authErr
 }
 
@@ -5367,7 +5469,7 @@ func copyTrustedTOSMetadata(dst *Error, src error) {
 // (403 tos_violation + appeal metadata, 403 validation_required, and safe
 // machine-readable ErrorCode values) on refresh LastError / RefreshError
 // without reintroducing raw upstream bodies or secrets into Message.
-func applyTypedRefreshClassification(dst *Error, src error) {
+func applyTypedRefreshClassification(dst *Error, src error, provider string) {
 	if dst == nil || src == nil {
 		return
 	}
@@ -5391,7 +5493,7 @@ func applyTypedRefreshClassification(dst *Error, src error) {
 	}
 	if dst.Code == "" || dst.Code == "refresh_failed" {
 		if typedCode := strings.ToLower(strings.TrimSpace(errorCodeFromError(src))); typedCode != "" {
-			if isKnownSafeOAuthErrorCode(typedCode) ||
+			if isManagedSafeOAuthErrorCode(provider, typedCode) ||
 				typedCode == ErrorCodeTerminalUnauthorized ||
 				typedCode == ErrorCodeAlternateTokenUnauthorized ||
 				typedCode == ErrorCodeUnclassifiedUnauthorized ||

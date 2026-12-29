@@ -81,6 +81,19 @@ func (e cachedAntigravityRevokedGrantError) StatusCode() int {
 func (e cachedAntigravityRevokedGrantError) IsTerminalUnauthorized() bool { return true }
 func (e cachedAntigravityRevokedGrantError) IsCredentialScoped() bool     { return true }
 
+func antigravityCachedRejectionReturnError(latest *Auth, baseErr error) (error, bool) {
+	if latest == nil || latest.RefreshError == nil {
+		return baseErr, false
+	}
+	if kind, appCode := ClassifyRefreshRejection(latest.Provider, latest.RefreshError); kind == RefreshRejectionApplication && appCode != "" {
+		return &Error{Code: appCode, Message: latest.RefreshError.Message, HTTPStatus: latest.RefreshError.HTTPStatus}, false
+	}
+	if strings.EqualFold(strings.TrimSpace(latest.RefreshError.Code), antigravityTerminalOAuthGrantCode) {
+		return cachedAntigravityRevokedGrantError{err: baseErr}, true
+	}
+	return baseErr, false
+}
+
 type executionAuthRefreshOptions struct {
 	holdRefreshLock bool
 	ephemeral       bool
@@ -249,11 +262,7 @@ func (m *Manager) withExecutionAuthRefresh(ctx context.Context, opts executionAu
 				} else {
 					baseErr = &Error{Code: "unauthorized", Message: "refresh token previously rejected; re-authentication required", HTTPStatus: http.StatusUnauthorized}
 				}
-				verifiedRevokedGrant := latest.RefreshError != nil && strings.EqualFold(strings.TrimSpace(latest.RefreshError.Code), antigravityTerminalOAuthGrantCode)
-				resultErr := baseErr
-				if verifiedRevokedGrant {
-					resultErr = cachedAntigravityRevokedGrantError{err: baseErr}
-				}
+				resultErr, verifiedRevokedGrant := antigravityCachedRejectionReturnError(latest, baseErr)
 				if failedToken := rejectedAccessTokenFromContext(callCtx); failedToken != "" {
 					var credVer uint64
 					if strictVersion {

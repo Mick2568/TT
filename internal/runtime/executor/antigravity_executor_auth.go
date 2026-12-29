@@ -450,7 +450,7 @@ func (e *AntigravityExecutor) ensureAICodeAccessTokenWithRejectedAndFlags(ctx co
 	// exact verified binding.
 	refreshToken := strings.TrimSpace(metaStringValue(auth.Metadata, "refresh_token"))
 	if refreshToken != "" && auth.RequiresSignIn && auth.RejectedRefreshToken == refreshToken {
-		return "", statusErr{code: http.StatusUnauthorized, msg: "antigravity: OAuth sign-in required", terminalUnauthorized: true}
+		return "", antigravityRejectedGrantError(auth)
 	}
 	var homeFetcher func(ctx context.Context, authIndex, grantScope, observedAccessTokenSHA256, rejectedAICodeTokenSHA256 string) (string, int, error)
 	var authIndex, grantScope, observedAccessTokenSHA256 string
@@ -669,18 +669,19 @@ func (e *AntigravityExecutor) exchangeAICodeAccessToken(ctx context.Context, aut
 	if len(flagSets) > 0 {
 		flags = flagSets[0]
 	}
+	if errState := e.checkAICodeExchangeAllowed(auth, refreshToken); errState != nil {
+		return nil, errState
+	}
 	var authMetadata map[string]any
 	if auth != nil {
 		authMetadata = auth.Metadata
 	}
 	form := sdkauth.AntigravityAICodeGrantFormForMetadata(refreshToken, authMetadata)
-
 	httpReq, errReq := http.NewRequestWithContext(ctx, http.MethodPost, antigravity.TokenEndpoint, strings.NewReader(form.Encode()))
 	if errReq != nil {
 		return nil, errReq
 	}
 	httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
 	httpClient, cleanup := newAntigravityAICodeOAuthHTTPClient(ctx, e.cfg, auth)
 	defer cleanup()
 	reqStart := antigravityNow()
@@ -693,7 +694,6 @@ func (e *AntigravityExecutor) exchangeAICodeAccessToken(ctx context.Context, aut
 			log.Errorf("antigravity executor: close aicode token response body error: %v", errClose)
 		}
 	}()
-
 	bodyBytes, errRead := io.ReadAll(io.LimitReader(httpResp.Body, antigravity.AICodeTokenMaxResponseBytes+1))
 	if errRead != nil {
 		return nil, errRead
@@ -701,19 +701,44 @@ func (e *AntigravityExecutor) exchangeAICodeAccessToken(ctx context.Context, aut
 	if len(bodyBytes) > antigravity.AICodeTokenMaxResponseBytes {
 		return nil, statusErr{code: http.StatusBadGateway, msg: "antigravity aicode token response exceeded size limit", credentialScoped: true}
 	}
+	return e.parseAICodeAccessTokenResponse(ctx, auth, refreshToken, flags, httpResp, bodyBytes, reqStart)
+}
 
+func (e *AntigravityExecutor) checkAICodeExchangeAllowed(auth *cliproxyauth.Auth, refreshToken string) error {
+	if errState := cliproxyauth.CheckCredentialRefreshStateFor("antigravity", auth, refreshToken); errState != nil {
+		return errState
+	}
+	if auth != nil && auth.RequiresSignIn && strings.TrimSpace(auth.RejectedRefreshToken) == strings.TrimSpace(refreshToken) {
+		return antigravityRejectedGrantError(auth)
+	}
+	return nil
+}
+
+type antigravityAICodeResponseError struct {
+	statusErr
+	body []byte
+}
+
+func (e antigravityAICodeResponseError) ResponseBody() []byte { return e.body }
+func (e antigravityAICodeResponseError) Unwrap() error        { return e.statusErr }
+
+func (e *AntigravityExecutor) parseAICodeAccessTokenResponse(ctx context.Context, auth *cliproxyauth.Auth, refreshToken string, flags map[string]bool, httpResp *http.Response, bodyBytes []byte, reqStart time.Time) (*antigravityTokenRefreshData, error) {
 	if httpResp.StatusCode < http.StatusOK || httpResp.StatusCode >= http.StatusMultipleChoices {
+		var errReject error
 		if antigravity.ParseTerminalOAuthGrantError(httpResp.StatusCode, bodyBytes) != "" {
-			return nil, newAntigravityOAuthStatusErr(httpResp.StatusCode, httpResp.Header, bodyBytes, "")
-		}
-		if isAICodeInsufficientScopeError(httpResp.StatusCode, bodyBytes) {
+			errReject = newAntigravityOAuthStatusErr(httpResp.StatusCode, httpResp.Header, bodyBytes, "")
+		} else if isAICodeInsufficientScopeError(httpResp.StatusCode, bodyBytes) {
 			e.markAICodeScopeMissingWithContext(ctx, auth, antigravityAICodeCacheKey(auth), flags, antigravityNow())
 			return nil, errAICodeScopeMissing
+		} else {
+			fallbackMsg := fmt.Sprintf("antigravity aicode token exchange failed with status %d", httpResp.StatusCode)
+			errReject = newAntigravityOAuthStatusErr(httpResp.StatusCode, httpResp.Header, bodyBytes, fallbackMsg)
 		}
-		fallbackMsg := fmt.Sprintf("antigravity aicode token exchange failed with status %d", httpResp.StatusCode)
-		return nil, newAntigravityOAuthStatusErr(httpResp.StatusCode, httpResp.Header, bodyBytes, fallbackMsg)
+		if sErr, ok := errReject.(statusErr); ok {
+			errReject = antigravityAICodeResponseError{statusErr: sErr, body: bodyBytes}
+		}
+		return nil, e.recordAICodeRejectionError(auth, refreshToken, errReject)
 	}
-
 	if rpcErr, hasRPC := antigravity.ParseGoogleInBandRPCError(bodyBytes); hasRPC {
 		mappedCode := antigravity.MapGoogleRPCErrorToHTTPCode(rpcErr.Code, rpcErr.Status, rpcErr.IsScopeInsufficient)
 		if rpcErr.IsScopeInsufficientForHTTPStatus(mappedCode) {
@@ -735,6 +760,21 @@ func (e *AntigravityExecutor) exchangeAICodeAccessToken(ctx context.Context, aut
 		return nil, statusErr{code: http.StatusBadGateway, msg: errGrant.Error(), credentialScoped: true}
 	}
 	return &antigravityTokenRefreshData{AccessToken: token, ExpiresIn: expiresIn, RequestedAt: reqStart}, nil
+}
+
+func (e *AntigravityExecutor) recordAICodeRejectionError(auth *cliproxyauth.Auth, refreshToken string, err error) error {
+	code, rejected := cliproxyauth.RefreshRejectionCode("antigravity", err)
+	if !rejected {
+		return err
+	}
+	cliproxyauth.RecordCredentialRefreshRejectionFor("antigravity", auth, refreshToken, err)
+	var sErr statusErr
+	if errors.As(err, &sErr) && sErr.cause == nil {
+		sErr.cause = antigravity.TerminalOAuthGrantError(code)
+		sErr.terminalUnauthorized = true
+		return sErr
+	}
+	return err
 }
 
 func isAntigravityAICodeScopeMissingError(err error) bool {
@@ -1233,6 +1273,19 @@ func (e *AntigravityExecutor) refreshToken(ctx context.Context, auth *cliproxyau
 	return e.refreshTokenWithOptions(ctx, auth, requestCtx, true)
 }
 
+func antigravityRejectedGrantError(auth *cliproxyauth.Auth) error {
+	if auth != nil && auth.RefreshError != nil {
+		if kind, _ := cliproxyauth.ClassifyRefreshRejection(auth.Provider, auth.RefreshError); kind == cliproxyauth.RefreshRejectionApplication {
+			status := auth.RefreshError.HTTPStatus
+			if status == 0 {
+				status = http.StatusUnauthorized
+			}
+			return &cliproxyauth.Error{HTTPStatus: status, Message: auth.RefreshError.Message}
+		}
+	}
+	return statusErr{code: http.StatusUnauthorized, msg: "antigravity: OAuth sign-in required", terminalUnauthorized: true}
+}
+
 func antigravityRefreshSingleFlightKey(ctx context.Context, cfg *config.Config, auth *cliproxyauth.Auth, refreshToken string) string {
 	baseKey := "refresh:" + sha256HexTokenFingerprint(refreshToken)
 	if auth != nil && antigravity.IsUnifiedOAuthMetadata(auth.Metadata) {
@@ -1266,8 +1319,8 @@ func (e *AntigravityExecutor) refreshTokenWithOptions(ctx context.Context, auth 
 	if refreshToken == "" {
 		return auth, statusErr{code: http.StatusUnauthorized, msg: "missing refresh token", credentialScoped: true}
 	}
-	if auth.RequiresSignIn && auth.RejectedRefreshToken == refreshToken && !cliproxyauth.IsForceRefreshContext(ctx) {
-		return auth, statusErr{code: http.StatusUnauthorized, msg: "antigravity: OAuth sign-in required", terminalUnauthorized: true}
+	if auth.RequiresSignIn && auth.RejectedRefreshToken == refreshToken {
+		return auth, antigravityRejectedGrantError(auth)
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -1379,7 +1432,7 @@ func (e *AntigravityExecutor) refreshTokenSingleFlight(ctx context.Context, auth
 	if auth != nil {
 		authMetadata = auth.Metadata
 	}
-	grant, err := sdkauth.ExchangeAntigravityGrantForMetadata(ctx, helps.WithAntigravityHTTPClientTrace(client, auth, "oauth_refresh"), refreshToken, authMetadata, antigravityNow)
+	grant, err := sdkauth.ExchangeAntigravityGrantForAuth(ctx, helps.WithAntigravityHTTPClientTrace(client, auth, "oauth_refresh"), auth, refreshToken, sdkauth.AntigravityExchangeOptions{Metadata: authMetadata, Now: antigravityNow})
 	var upstream *sdkauth.AntigravityGrantError
 	if errors.As(err, &upstream) {
 		return nil, newAntigravityOAuthStatusErr(upstream.Status, upstream.Header, upstream.Body, upstream.Error())
@@ -1397,6 +1450,7 @@ func newAntigravityOAuthStatusErr(statusCode int, headers http.Header, body []by
 		code:             statusCode,
 		credentialScoped: true,
 		invalidGrant:     strings.EqualFold(ojson.GetBytes(body, "error").String(), "invalid_grant"),
+		accountOnHold:    cliproxyauth.IsClaudeAccountOnHoldOAuthBody(string(body)),
 	}
 	if statusCode == http.StatusTooManyRequests || statusCode == http.StatusRequestTimeout || statusCode == http.StatusServiceUnavailable {
 		sErr.retryAfter = antigravity.ParseRetryAfterHeaders(headers, antigravityNow())

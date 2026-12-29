@@ -182,6 +182,7 @@ func (m *Manager) Login(ctx context.Context, provider string, cfg *config.Config
 	if err != nil {
 		return record, "", err
 	}
+	clearCredentialRefreshStateAfterLogin(record)
 	if legacyClaudeCredential != nil {
 		if strings.TrimSpace(savedPath) == "" {
 			return record, "", fmt.Errorf("cliproxy auth: canonical Claude credential was not persisted; legacy credential retained")

@@ -18,7 +18,7 @@ func TestAntigravityRefreshStopsOnlyForExplicitGrantDenial(t *testing.T) {
 	}{
 		{"revoked", antigravity.TerminalOAuthGrantError("invalid_grant"), true},
 		{"reauthentication", antigravity.TerminalOAuthGrantError("invalid_rapt"), true},
-		{"ambiguous", &Error{HTTPStatus: http.StatusBadRequest, Message: "invalid_grant: Bad Request"}, false},
+		{"ambiguous", &Error{HTTPStatus: http.StatusBadRequest, Message: "invalid_grant: Bad Request"}, true},
 		{"diagnostic", errors.New("upstream request failed, see status 401 documentation"), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
