@@ -2752,6 +2752,20 @@ func applyExpiredAccessRefreshError(current *Auth, sanitized *Error, unauthorize
 	current.LastError = refreshAccessError(current, sanitized.Message, accessTokenRejected, wasTerminalUnauthorized)
 }
 
+// credentialSaveRetryInterval lets a stopped login resume within 30 seconds of
+// its folder becoming usable.
+const credentialSaveRetryInterval = 15 * time.Second
+
+// refreshFailureDelay retries soon when only local storage stops the refresh and
+// the access token cannot carry requests until the ordinary retry.
+func refreshFailureDelay(auth *Auth, err error, now time.Time) time.Duration {
+	if IsCredentialSaveFailedError(err) &&
+		(hasRejectedActiveAccessToken(auth) || !RefreshPolicy{}.accessTokenServes(auth, now.Add(refreshFailureBackoff))) {
+		return credentialSaveRetryInterval
+	}
+	return refreshFailureBackoff
+}
+
 // ApplyCredentialRefreshFailure updates an authoritative credential in place.
 // Callers handle concurrency checks, notifications, logging and persistence.
 func ApplyCredentialRefreshFailure(current *Auth, err error, now time.Time, opts RefreshFailureOptions) (decision RefreshFailureDecision) {
@@ -3007,7 +3021,7 @@ func ApplyCredentialRefreshFailure(current *Auth, err error, now time.Time, opts
 			decision.Reschedule = true
 		} else {
 			current.RefreshFailures = 0
-			current.NextRefreshAfter = now.Add(refreshFailureBackoff)
+			current.NextRefreshAfter = now.Add(refreshFailureDelay(current, err, now))
 			current.StatusMessage = "token expired"
 			decision.Reschedule = true
 		}
@@ -3038,7 +3052,7 @@ func ApplyCredentialRefreshFailure(current *Auth, err error, now time.Time, opts
 	} else {
 		decision.RetainAccess = true
 		// Access token remains valid. Preserve current in-flight/cooldown status without overwrite.
-		nextRetry := now.Add(refreshFailureBackoff)
+		nextRetry := now.Add(refreshFailureDelay(current, err, now))
 		if invalidGrant {
 			current.RefreshFailures++
 			nextRetry = now.Add(invalidGrantBackoffDuration(current.RefreshFailures))

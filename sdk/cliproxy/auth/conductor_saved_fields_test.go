@@ -52,6 +52,7 @@ func testManagerSavedFieldsPublished(t *testing.T, saveErr error) {
 			ctx := context.Background()
 			hook := &savedFieldsHook{}
 			manager := NewManager(&enrichingAuthStore{err: saveErr}, nil, hook)
+			t.Cleanup(func() { manager.FlushPendingPersists(context.Background()) }) // stops the save retry
 			input := &Auth{ID: "saved-fields", Provider: "audit", Status: StatusActive, Metadata: map[string]any{"type": "audit"}}
 			var returned *Auth
 			var err error
@@ -143,6 +144,7 @@ func testManagerSavedFieldsConcurrentLifecycle(t *testing.T, saveErr error) {
 					release := func() { releaseOnce.Do(func() { close(store.release) }) }
 					defer release()
 					manager := NewManager(store, nil, nil)
+					t.Cleanup(func() { manager.FlushPendingPersists(context.Background()) }) // stops the save retry
 					input := &Auth{ID: "saved-fields", Provider: "audit", Status: StatusActive, Label: "old", Metadata: map[string]any{"type": "audit"}}
 					if operation == "Update" {
 						var errRegister error

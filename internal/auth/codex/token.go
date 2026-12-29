@@ -47,7 +47,7 @@ func WithFileLock(authFilePath string, fn func() error) error {
 	defer mu.Unlock()
 
 	if errDir := os.MkdirAll(filepath.Dir(authFilePath), 0o700); errDir != nil {
-		return fmt.Errorf("failed to create credential directory: %w", errDir)
+		return &RefreshStorageError{Cause: fmt.Errorf("failed to create credential directory: %w", errDir)}
 	}
 	releaseLockFile, errLock := acquireInterProcessLockFile(authFilePath)
 	if errLock != nil {

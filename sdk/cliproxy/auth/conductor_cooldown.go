@@ -5092,7 +5092,7 @@ func isManagedSafeOAuthErrorCode(provider, code string) bool {
 		return false
 	}
 	switch normalizedRefreshCode(code) {
-	case "refresh_token_revoked", "invalid_rapt", "unauthorized_client", "credential_save_failed":
+	case "refresh_token_revoked", "invalid_rapt", "unauthorized_client":
 		return true
 	default:
 		return false
@@ -5471,6 +5471,11 @@ func copyTrustedTOSMetadata(dst *Error, src error) {
 // without reintroducing raw upstream bodies or secrets into Message.
 func applyTypedRefreshClassification(dst *Error, src error, provider string) {
 	if dst == nil || src == nil {
+		return
+	}
+	// Only TT's own error counts; a provider may answer with the same text.
+	if IsCredentialSaveFailedError(src) {
+		dst.Code = "credential_save_failed"
 		return
 	}
 	statusCode := dst.HTTPStatus

@@ -645,8 +645,8 @@ func TestUnreadableRefreshStateBackgroundLoopReadsBounded(t *testing.T) {
 	if cur == nil || cur.RequiresSignIn || hasUnauthorizedAuthFailure(cur) || isLoginRejected(cur, time.Now()) {
 		t.Fatalf("unreadable state changed account to sign-in required: %+v", cur)
 	}
-	if cur.NextRefreshAfter.Before(time.Now().Add(4 * time.Minute)) {
-		t.Fatalf("NextRefreshAfter = %v, want transient backoff", cur.NextRefreshAfter)
+	if wait := time.Until(cur.NextRefreshAfter); wait < 10*time.Second || wait > 30*time.Second {
+		t.Fatalf("next attempt after %v, want a bounded retry within 30 seconds", wait)
 	}
 	if exec.Calls() != 0 {
 		t.Fatalf("refresh executor calls = %d, want 0", exec.Calls())
@@ -674,11 +674,11 @@ func TestExecutionRefreshUnreadableStateBacksOff(t *testing.T) {
 	if cur == nil || cur.RequiresSignIn || hasUnauthorizedAuthFailure(cur) || isLoginRejected(cur, time.Now()) {
 		t.Fatalf("unreadable execution refresh set sign-in state: %+v", cur)
 	}
-	if cur.RefreshError == nil {
-		t.Fatal("RefreshError = nil, want transient failure recorded")
+	if !credentialSaveFailedForAuth(cur, time.Now(), RefreshPolicy{}) {
+		t.Fatalf("RefreshError = %v, want credential_save_failed recorded", cur.RefreshError)
 	}
-	if !cur.NextRefreshAfter.After(before.Add(4 * time.Minute)) {
-		t.Fatalf("NextRefreshAfter = %v, want transient backoff", cur.NextRefreshAfter)
+	if wait := cur.NextRefreshAfter.Sub(before); wait < 10*time.Second || wait > 30*time.Second {
+		t.Fatalf("next attempt after %v, want a bounded retry within 30 seconds", wait)
 	}
 	if _, errStat := os.Stat(filepath.Join(dir, ".refresh-state")); !os.IsNotExist(errStat) {
 		t.Fatalf("unreadable execution refresh created refresh-state: %v", errStat)
